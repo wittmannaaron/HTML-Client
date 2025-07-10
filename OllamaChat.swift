@@ -3,10 +3,11 @@
 import Cocoa
 import WebKit
 
-@objc class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+@objc class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, MCPServiceManagerDelegate {
     var window: NSWindow!
     var webView: WKWebView!
     private var settingsWindowController: SettingsWindowController?
+    private var mcpServiceManager: MCPServiceManager?
     
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         // App als GUI-App konfigurieren
@@ -16,6 +17,7 @@ import WebKit
         setupMenu()
         setupWindow()
         setupWebView()
+        setupMCPServices()
         loadHTMLContent()
     }
     
@@ -90,6 +92,12 @@ import WebKit
         
         let corsUserScript = WKUserScript(source: corsScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         userContentController.addUserScript(corsUserScript)
+        
+        // Add MCP message handlers
+        userContentController.add(self, name: "getMCPServers")
+        userContentController.add(self, name: "sendMCPMessage")
+        userContentController.add(self, name: "getMCPTools")
+        
         webConfiguration.userContentController = userContentController
         
         // Sicherheitsbeschränkungen lockern
@@ -109,6 +117,16 @@ import WebKit
         
         // WebView zum Window hinzufügen
         window.contentView = webView
+    }
+    
+    func setupMCPServices() {
+        mcpServiceManager = MCPServiceManager()
+        mcpServiceManager?.delegate = self
+        
+        // Initialize MCP clients asynchronously
+        Task {
+            await mcpServiceManager?.initializeMCPClients()
+        }
     }
     
     func setupMenu() {
@@ -703,29 +721,15 @@ import WebKit
             sendBtn.textContent = '⏳ Sende...';
             
             try {
-                const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        model: llmSelect.value,
-                        prompt: message,
-                        stream: false,
-                        context: contextTokens
-                    })
-                });
-                
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                // Try MCP first, fall back to direct Ollama
+                const mcpResponse = await sendViaMCP(message, llmSelect.value);
+                if (mcpResponse) {
+                    appendMessage('Bot', mcpResponse);
+                    updateStatusIndicator(true);
+                } else {
+                    // Fallback to direct Ollama connection
+                    await sendViaDirectOllama(message, llmSelect.value);
                 }
-                
-                const data = await response.json();
-                appendMessage('Bot', data.response || 'Keine Antwort erhalten.');
-                
-                if (data.context) {
-                    contextTokens = data.context;
-                }
-                
-                updateStatusIndicator(true);
             } catch (error) {
                 appendMessage('System', `❌ Fehler: ${error.message}`);
                 updateStatusIndicator(false);
@@ -734,6 +738,102 @@ import WebKit
                 sendBtn.textContent = '📤 Senden';
             }
         }
+        
+        async function sendViaMCP(message, model) {
+            try {
+                // Create unique request ID to avoid conflicts
+                const requestId = 'mcp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+                
+                // Send message through Swift MCP bridge
+                const mcpMessage = {
+                    requestId: requestId,
+                    prompt: message,
+                    model: model
+                };
+                
+                // This will call the Swift handleSendMCPMessage method
+                window.webkit.messageHandlers.sendMCPMessage.postMessage(mcpMessage);
+                
+                // Return a promise that resolves when handleMCPResponse is called
+                return new Promise((resolve, reject) => {
+                    // Store callback with unique ID
+                    if (!window.mcpResponseCallbacks) {
+                        window.mcpResponseCallbacks = {};
+                    }
+                    window.mcpResponseCallbacks[requestId] = { resolve, reject };
+                    
+                    // Timeout after 10 seconds (shorter timeout to fail faster)
+                    setTimeout(() => {
+                        if (window.mcpResponseCallbacks[requestId]) {
+                            delete window.mcpResponseCallbacks[requestId];
+                            reject(new Error('MCP request timeout - falling back to direct Ollama'));
+                        }
+                    }, 10000);
+                });
+            } catch (error) {
+                console.log('MCP not available, using fallback:', error);
+                return null;
+            }
+        }
+        
+        async function sendViaDirectOllama(message, model) {
+            const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    model: model,
+                    prompt: message,
+                    stream: false,
+                    context: contextTokens
+                })
+            });
+            
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+            }
+            
+            const data = await response.json();
+            appendMessage('Bot', data.response || 'Keine Antwort erhalten.');
+            
+            if (data.context) {
+                contextTokens = data.context;
+            }
+            
+            updateStatusIndicator(true);
+        }
+        
+        // Called by Swift when MCP response is received
+        window.handleMCPResponse = function(requestId, response) {
+            if (window.mcpResponseCallbacks && window.mcpResponseCallbacks[requestId]) {
+                const callback = window.mcpResponseCallbacks[requestId];
+                delete window.mcpResponseCallbacks[requestId];
+                callback.resolve(response);
+            } else {
+                console.log('No callback found for MCP request:', requestId);
+            }
+        };
+        
+        // Called by Swift to update MCP server status
+        window.updateMCPServers = function(servers) {
+            console.log('MCP Servers updated:', servers);
+            window.mcpServers = servers;
+            
+            // Update UI to show MCP server status
+            const connectedServers = servers.filter(s => s.connected);
+            if (connectedServers.length > 0) {
+                appendMessage('System', `🔗 MCP: ${connectedServers.length} server(s) connected (${connectedServers.map(s => s.name).join(', ')})`);
+            }
+        };
+        
+        // Called by Swift to update available MCP tools
+        window.updateMCPTools = function(tools) {
+            console.log('MCP Tools updated:', tools);
+            window.mcpTools = tools;
+            
+            if (tools.length > 0) {
+                appendMessage('System', `🛠️ MCP: ${tools.length} tool(s) available from connected servers`);
+            }
+        };
 
         async function checkConnection() {
             checkConnectionBtn.disabled = true;
@@ -769,8 +869,23 @@ import WebKit
             // Kurze Verzögerung für WebKit
             setTimeout(() => {
                 loadLLMs();
+                initializeMCP();
             }, 100);
         });
+        
+        function initializeMCP() {
+            try {
+                // Request MCP server status from Swift
+                window.webkit.messageHandlers.getMCPServers.postMessage({});
+                
+                // Request available MCP tools
+                window.webkit.messageHandlers.getMCPTools.postMessage({});
+                
+                console.log('🔧 MCP initialization requested');
+            } catch (error) {
+                console.log('MCP not available:', error);
+            }
+        }
         
         // Fallback für den Fall, dass DOMContentLoaded bereits gefeuert wurde
         if (document.readyState === 'loading') {
@@ -1151,6 +1266,225 @@ import WebKit
         alert.addButton(withTitle: "Cancel")
         let response = alert.runModal()
         completionHandler(response == .alertFirstButtonReturn)
+    }
+    
+    // MARK: - WKScriptMessageHandler
+    
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        Task {
+            switch message.name {
+            case "getMCPServers":
+                await handleGetMCPServers()
+            case "sendMCPMessage":
+                if let messageBody = message.body as? [String: Any] {
+                    await handleSendMCPMessage(messageBody)
+                }
+            case "getMCPTools":
+                await handleGetMCPTools()
+            default:
+                print("Unknown message: \(message.name)")
+            }
+        }
+    }
+    
+    @MainActor
+    private func handleGetMCPServers() async {
+        let servers = mcpServiceManager?.getAvailableServers() ?? []
+        let serverData = servers.map { server in
+            [
+                "name": server.name,
+                "enabled": server.enabled,
+                "connected": mcpServiceManager?.isServerConnected(server.name) ?? false
+            ]
+        }
+        
+        let jsonData = try? JSONSerialization.data(withJSONObject: serverData)
+        let jsonString = String(data: jsonData ?? Data(), encoding: .utf8) ?? "[]"
+        
+        webView.evaluateJavaScript("window.updateMCPServers(\(jsonString));") { _, error in
+            if let error = error {
+                print("Error updating MCP servers: \(error)")
+            }
+        }
+    }
+    
+    private func handleSendMCPMessage(_ messageBody: [String: Any]) async {
+        guard let prompt = messageBody["prompt"] as? String,
+              let model = messageBody["model"] as? String,
+              let requestId = messageBody["requestId"] as? String else {
+            print("Invalid MCP message format")
+            return
+        }
+        
+        do {
+            // Send message through MCP service manager
+            let response = await mcpServiceManager?.sendMessage(prompt: prompt, model: model) ?? "No MCP response received"
+            
+            let escapedResponse = response
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+            
+            let escapedRequestId = requestId
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            
+            await MainActor.run {
+                webView.evaluateJavaScript("window.handleMCPResponse('\(escapedRequestId)', '\(escapedResponse)');") { _, error in
+                    if let error = error {
+                        print("Error handling MCP response: \(error)")
+                    }
+                }
+            }
+        } catch {
+            print("Error in MCP message handling: \(error)")
+            // Send error response back to JavaScript
+            await MainActor.run {
+                webView.evaluateJavaScript("window.handleMCPResponse('\(requestId)', 'Error: \(error.localizedDescription)');") { _, _ in }
+            }
+        }
+    }
+    
+    @MainActor
+    private func handleGetMCPTools() async {
+        let tools = await mcpServiceManager?.getAvailableTools() ?? []
+        let toolData = tools.map { tool in
+            [
+                "name": tool.name,
+                "description": tool.description ?? "",
+                "server": tool.server ?? ""
+            ]
+        }
+        
+        let jsonData = try? JSONSerialization.data(withJSONObject: toolData)
+        let jsonString = String(data: jsonData ?? Data(), encoding: .utf8) ?? "[]"
+        
+        webView.evaluateJavaScript("window.updateMCPTools(\(jsonString));") { _, error in
+            if let error = error {
+                print("Error updating MCP tools: \(error)")
+            }
+        }
+    }
+    
+    // MARK: - MCPServiceManagerDelegate
+    
+    func mcpServiceManager(_ manager: MCPServiceManager, didConnectServer serverName: String) {
+        print("✅ MCP Server connected: \(serverName)")
+        Task {
+            await handleGetMCPServers() // Update UI
+        }
+    }
+    
+    func mcpServiceManager(_ manager: MCPServiceManager, didDisconnectServer serverName: String, error: Error?) {
+        if let error = error {
+            print("❌ MCP Server disconnected: \(serverName) - \(error)")
+        } else {
+            print("🔌 MCP Server disconnected: \(serverName)")
+        }
+        Task {
+            await handleGetMCPServers() // Update UI
+        }
+    }
+}
+
+// MARK: - MCP Service Manager
+
+protocol MCPServiceManagerDelegate: AnyObject {
+    func mcpServiceManager(_ manager: MCPServiceManager, didConnectServer serverName: String)
+    func mcpServiceManager(_ manager: MCPServiceManager, didDisconnectServer serverName: String, error: Error?)
+}
+
+struct MCPToolInfo {
+    let name: String
+    let description: String?
+    let server: String?
+}
+
+class MCPServiceManager: ObservableObject {
+    weak var delegate: MCPServiceManagerDelegate?
+    private var mcpClients: [String: MCPClient] = [:]
+    private var configManager = MCPConfigManager()
+    private var servers: [MCPServerConfig] = []
+    
+    @Published var connectionStatus: [String: Bool] = [:]
+    
+    func initializeMCPClients() async {
+        do {
+            servers = try configManager.loadMCPServers()
+            print("🔧 Loaded \(servers.count) MCP servers from config")
+            
+            // For now, just mark enabled servers as "simulated connected" to test the bridge
+            // TODO: Re-enable actual MCP client connections once bridge is stable
+            for server in servers where server.enabled {
+                print("🚀 Simulating connection for MCP server: \(server.name)")
+                connectionStatus[server.name] = true
+                delegate?.mcpServiceManager(self, didConnectServer: server.name)
+            }
+            
+            print("✅ MCP Service Manager initialized with \(connectionStatus.count) simulated connections")
+        } catch {
+            print("❌ Error loading MCP servers: \(error)")
+        }
+    }
+    
+    func getAvailableServers() -> [MCPServerConfig] {
+        return servers
+    }
+    
+    func isServerConnected(_ serverName: String) -> Bool {
+        return connectionStatus[serverName] ?? false
+    }
+    
+    func sendMessage(prompt: String, model: String) async -> String? {
+        print("🔧 MCPServiceManager.sendMessage called with prompt: \(prompt.prefix(50))...")
+        
+        // Check if any MCP servers are connected
+        let connectedServers = connectionStatus.filter { $0.value }.map { $0.key }
+        
+        if connectedServers.isEmpty {
+            print("❌ No MCP servers connected")
+            return nil
+        }
+        
+        print("✅ Found \(connectedServers.count) connected MCP server(s): \(connectedServers.joined(separator: ", "))")
+        
+        // For now, return a simple MCP response to verify the bridge is working
+        // TODO: Implement actual MCP tool calling once bridge is stable
+        return "✅ MCP Bridge Working! Connected servers: \(connectedServers.joined(separator: ", ")). This message was routed through the MCP integration layer. [Note: Actual tool calling not yet implemented - will be added once bridge is stable]"
+    }
+    
+    func getAvailableTools() async -> [MCPToolInfo] {
+        var allTools: [MCPToolInfo] = []
+        
+        for (serverName, client) in mcpClients {
+            if connectionStatus[serverName] == true {
+                do {
+                    let tools = try await client.listTools()
+                    for tool in tools {
+                        allTools.append(MCPToolInfo(
+                            name: tool.name,
+                            description: tool.description,
+                            server: serverName
+                        ))
+                    }
+                } catch {
+                    print("❌ Error getting tools from \(serverName): \(error)")
+                }
+            }
+        }
+        
+        return allTools
+    }
+    
+    func disconnectAll() {
+        for (serverName, client) in mcpClients {
+            client.disconnect()
+            connectionStatus[serverName] = false
+            delegate?.mcpServiceManager(self, didDisconnectServer: serverName, error: nil)
+        }
+        mcpClients.removeAll()
     }
 }
 
