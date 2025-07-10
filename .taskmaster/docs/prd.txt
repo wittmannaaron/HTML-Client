@@ -1,0 +1,72 @@
+# OllamaChat Enhancement Project
+
+Transform the basic OllamaChat WebKit application into a production-ready MCP-enabled native macOS chat client with full UI/UX features.
+
+## Current State
+- Basic WebKit-based chat interface
+- Direct Ollama API connection (Port 11434)
+- CORS workarounds implemented
+- Custom app icon and basic styling
+
+## Target State
+- Native macOS app with full system integration
+- MCP (Model Context Protocol) client architecture
+- Rich markdown rendering with tables, images, math
+- Copy/paste functionality
+- Configurable MCP server management
+- Production-ready user experience
+
+## Key Features to Implement
+
+### 1. System Integration
+- Native macOS application menu (File, Edit, View)
+- System-wide copy/paste functionality
+- Keyboard shortcuts (Cmd+C, Cmd+V, Cmd+A)
+- System language support for menu items
+
+### 2. Rich Content Rendering
+- Full markdown-to-HTML conversion
+- Table support with proper styling
+- Image rendering and display
+- Math expression rendering (KaTeX/MathJax)
+- Syntax-highlighted code blocks
+
+### 3. MCP Protocol Integration
+- Replace direct Ollama connection with MCP client
+- Support claude_desktop_config.json format
+- Multiple MCP server management
+- Per-server enable/disable controls
+- Tool discovery and execution
+- Settings UI for server configuration
+
+### 4. Enhanced User Experience
+- Text selection in chat messages
+- Rich text clipboard handling
+- Responsive UI design
+- Loading states and error handling
+- Debug tools for MCP connections
+
+## Technical Architecture
+
+### Communication Flow
+```
+User Interface (WebKit) 
+    ↕ JavaScript Bridge
+Swift Application Layer
+    ↕ MCP Client Implementation  
+Multiple MCP Servers (Ollama, Tools, etc.)
+```
+
+### Configuration Management
+- JSON-based server configuration
+- Runtime server enable/disable
+- Settings persistence
+- UI for server management
+
+## Implementation Priority
+1. **Copy/Paste** - Immediate UX improvement
+2. **App Menu** - Foundation for settings
+3. **Markdown Rendering** - Visible feature enhancement  
+4. **MCP Integration** - Major architecture upgrade
+
+Each phase maintains a working application while building toward the complete vision.

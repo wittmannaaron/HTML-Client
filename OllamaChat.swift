@@ -12,6 +12,7 @@ import WebKit
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         
+        setupMenu()
         setupWindow()
         setupWebView()
         loadHTMLContent()
@@ -107,6 +108,86 @@ import WebKit
         
         // WebView zum Window hinzufügen
         window.contentView = webView
+    }
+    
+    func setupMenu() {
+        let mainMenu = NSMenu()
+        
+        // App Menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        
+        let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "OllamaChat"
+        
+        appMenu.addItem(withTitle: "About \(appName)", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Hide \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthersItem = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+        
+        // File Menu
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        
+        fileMenu.addItem(withTitle: "New Chat", action: #selector(newChat), keyEquivalent: "n")
+        fileMenu.addItem(NSMenuItem.separator())
+        fileMenu.addItem(withTitle: "Save Chat", action: #selector(saveChat), keyEquivalent: "s")
+        fileMenu.addItem(withTitle: "Export Chat", action: #selector(exportChat), keyEquivalent: "e")
+        fileMenu.addItem(NSMenuItem.separator())
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+        
+        // Edit Menu
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        
+        editMenu.addItem(withTitle: "Undo", action: #selector(undoInput), keyEquivalent: "z")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Copy", action: #selector(copyText), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(pasteText), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(selectAll), keyEquivalent: "a")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Clear Chat", action: #selector(clearChat), keyEquivalent: "k")
+        
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        
+        // View Menu
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: "Reset Zoom", action: #selector(resetZoom), keyEquivalent: "0")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "Toggle Developer Tools", action: #selector(toggleDeveloperTools), keyEquivalent: "i")
+        let devToolsItem = viewMenu.item(withTitle: "Toggle Developer Tools")
+        devToolsItem?.keyEquivalentModifierMask = [.command, .option]
+        
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+        
+        // Window Menu
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(NSMenuItem.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+        
+        NSApp.mainMenu = mainMenu
     }
     
     func loadHTMLContent() {
@@ -357,6 +438,20 @@ import WebKit
                 sendMessage();
             }
         });
+        
+        // Store input state for undo functionality
+        userInput.addEventListener('input', (e) => {
+            // Store the previous value before this change
+            if (window.lastInputValue === undefined) {
+                window.lastInputValue = '';
+            }
+        });
+        
+        // Store state before major changes
+        userInput.addEventListener('focus', (e) => {
+            window.lastInputValue = userInput.value;
+        });
+        
         checkConnectionBtn.addEventListener('click', checkConnection);
         clearChatBtn.addEventListener('click', clearChat);
         debugTestBtn.addEventListener('click', debugTest);
@@ -553,6 +648,213 @@ import WebKit
         
         // Debug-Info
         print("🔧 Loading HTML content...")
+    }
+    
+    // MARK: - Menu Actions
+    
+    @objc func showAbout() {
+        let alert = NSAlert()
+        alert.messageText = "OllamaChat"
+        alert.informativeText = "A native macOS chat application for Ollama models.\n\nBuilt with WebKit and Swift."
+        alert.addButton(withTitle: "OK")
+        alert.icon = NSApp.applicationIconImage
+        alert.runModal()
+    }
+    
+    @objc func newChat() {
+        webView.evaluateJavaScript("clearChat();") { _, error in
+            if let error = error {
+                print("Error clearing chat: \(error)")
+            }
+        }
+    }
+    
+    @objc func saveChat() {
+        webView.evaluateJavaScript("JSON.stringify(chatHistory);") { result, error in
+            if let error = error {
+                print("Error getting chat history: \(error)")
+                return
+            }
+            
+            guard let jsonString = result as? String else {
+                print("Failed to get chat history as string")
+                return
+            }
+            
+            let savePanel = NSSavePanel()
+            savePanel.title = "Save Chat"
+            savePanel.nameFieldStringValue = "chat_\(Date().timeIntervalSince1970).json"
+            savePanel.allowedContentTypes = [.json]
+            
+            if savePanel.runModal() == .OK {
+                if let url = savePanel.url {
+                    do {
+                        try jsonString.write(to: url, atomically: true, encoding: .utf8)
+                        print("Chat saved successfully")
+                    } catch {
+                        print("Error saving chat: \(error)")
+                    }
+                }
+            }
+        }
+    }
+    
+    @objc func exportChat() {
+        webView.evaluateJavaScript("document.getElementById('chat-container').innerHTML;") { result, error in
+            if let error = error {
+                print("Error getting chat HTML: \(error)")
+                return
+            }
+            
+            guard let htmlContent = result as? String else {
+                print("Failed to get chat HTML")
+                return
+            }
+            
+            let fullHTML = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="UTF-8">
+                <title>OllamaChat Export</title>
+                <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; }
+                    .message { margin: 10px 0; padding: 10px; border-radius: 8px; }
+                    .user-message { background: #007AFF; color: white; margin-left: 40px; }
+                    .bot-message { background: #F2F2F7; margin-right: 40px; }
+                    .system-message { background: #FFF3CD; color: #856404; text-align: center; }
+                </style>
+            </head>
+            <body>
+                <h1>OllamaChat Export</h1>
+                <div>\(htmlContent)</div>
+            </body>
+            </html>
+            """
+            
+            let savePanel = NSSavePanel()
+            savePanel.title = "Export Chat"
+            savePanel.nameFieldStringValue = "chat_export_\(Date().timeIntervalSince1970).html"
+            savePanel.allowedContentTypes = [.html]
+            
+            if savePanel.runModal() == .OK {
+                if let url = savePanel.url {
+                    do {
+                        try fullHTML.write(to: url, atomically: true, encoding: .utf8)
+                        print("Chat exported successfully")
+                    } catch {
+                        print("Error exporting chat: \(error)")
+                    }
+                }
+            }
+        }
+    }
+    
+    @objc func copyText() {
+        webView.evaluateJavaScript("window.getSelection().toString();") { result, error in
+            if let error = error {
+                print("Error getting selection: \(error)")
+                return
+            }
+            
+            if let selectedText = result as? String, !selectedText.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(selectedText, forType: .string)
+                print("Text copied to clipboard")
+            } else {
+                print("No text selected")
+            }
+        }
+    }
+    
+    @objc func pasteText() {
+        if let clipboardString = NSPasteboard.general.string(forType: .string) {
+            // Properly escape the string for JavaScript
+            let escapedString = clipboardString
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+                .replacingOccurrences(of: "\t", with: "\\t")
+            
+            // Store current value before pasting for undo functionality
+            webView.evaluateJavaScript("window.lastInputValue = document.getElementById('user-input').value;") { _, _ in }
+            
+            webView.evaluateJavaScript("document.getElementById('user-input').value += '\(escapedString)';") { _, error in
+                if let error = error {
+                    print("Error pasting text: \(error)")
+                }
+            }
+        }
+    }
+    
+    @objc func undoInput() {
+        webView.evaluateJavaScript("""
+            const inputField = document.getElementById('user-input');
+            if (window.lastInputValue !== undefined) {
+                inputField.value = window.lastInputValue;
+                console.log('Undo applied');
+            } else {
+                console.log('No previous state to undo');
+            }
+        """) { _, error in
+            if let error = error {
+                print("Error undoing input: \(error)")
+            }
+        }
+    }
+    
+    @objc func selectAll() {
+        webView.evaluateJavaScript("document.execCommand('selectAll');") { _, error in
+            if let error = error {
+                print("Error selecting all: \(error)")
+            }
+        }
+    }
+    
+    @objc func clearChat() {
+        webView.evaluateJavaScript("clearChat();") { _, error in
+            if let error = error {
+                print("Error clearing chat: \(error)")
+            }
+        }
+    }
+    
+    @objc func zoomIn() {
+        webView.evaluateJavaScript("document.body.style.zoom = (parseFloat(document.body.style.zoom) || 1) + 0.1;") { _, error in
+            if let error = error {
+                print("Error zooming in: \(error)")
+            }
+        }
+    }
+    
+    @objc func zoomOut() {
+        webView.evaluateJavaScript("document.body.style.zoom = Math.max(0.5, (parseFloat(document.body.style.zoom) || 1) - 0.1);") { _, error in
+            if let error = error {
+                print("Error zooming out: \(error)")
+            }
+        }
+    }
+    
+    @objc func resetZoom() {
+        webView.evaluateJavaScript("document.body.style.zoom = 1;") { _, error in
+            if let error = error {
+                print("Error resetting zoom: \(error)")
+            }
+        }
+    }
+    
+    @objc func toggleDeveloperTools() {
+        if #available(macOS 11.0, *) {
+            webView.configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        }
+        
+        webView.evaluateJavaScript("console.log('Developer tools toggled');") { _, error in
+            if let error = error {
+                print("Error toggling developer tools: \(error)")
+            }
+        }
     }
     
     func createCustomAppIcon() {
