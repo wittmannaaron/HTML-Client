@@ -6,6 +6,7 @@ import WebKit
 @objc class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     var window: NSWindow!
     var webView: WKWebView!
+    private var settingsWindowController: SettingsWindowController?
     
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         // App als GUI-App konfigurieren
@@ -811,191 +812,15 @@ import WebKit
     }
     
     @objc func showSettings() {
-        let settingsWindow = createSettingsWindow()
-        settingsWindow.makeKeyAndOrderFront(nil)
-        settingsWindow.center()
-    }
-    
-    func createSettingsWindow() -> NSWindow {
-        let settingsRect = NSRect(x: 0, y: 0, width: 600, height: 500)
-        let settingsWindow = NSWindow(
-            contentRect: settingsRect,
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        
-        settingsWindow.title = "Settings"
-        settingsWindow.level = .floating
-        
-        // Create settings content view
-        let contentView = NSView(frame: settingsRect)
-        contentView.wantsLayer = true
-        contentView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        
-        // Title label
-        let titleLabel = NSTextField(labelWithString: "MCP Server Configuration")
-        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
-        titleLabel.frame = NSRect(x: 20, y: 450, width: 560, height: 25)
-        contentView.addSubview(titleLabel)
-        
-        // Description label
-        let descLabel = NSTextField(labelWithString: "Manage Model Context Protocol (MCP) servers for enhanced AI capabilities.")
-        descLabel.font = NSFont.systemFont(ofSize: 12)
-        descLabel.textColor = NSColor.secondaryLabelColor
-        descLabel.frame = NSRect(x: 20, y: 425, width: 560, height: 20)
-        contentView.addSubview(descLabel)
-        
-        // Config file path label
-        let configPathLabel = NSTextField(labelWithString: "Configuration File:")
-        configPathLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        configPathLabel.frame = NSRect(x: 20, y: 390, width: 120, height: 20)
-        contentView.addSubview(configPathLabel)
-        
-        // Config file path field
-        let configPathField = NSTextField()
-        configPathField.stringValue = getCurrentConfigPath()
-        configPathField.isEditable = false
-        configPathField.backgroundColor = NSColor.controlBackgroundColor
-        configPathField.frame = NSRect(x: 145, y: 388, width: 350, height: 22)
-        contentView.addSubview(configPathField)
-        
-        // Browse button
-        let browseButton = NSButton(title: "Browse...", target: self, action: #selector(browseConfigFile))
-        browseButton.frame = NSRect(x: 505, y: 386, width: 75, height: 25)
-        contentView.addSubview(browseButton)
-        
-        // Edit config button
-        let editButton = NSButton(title: "Edit Config", target: self, action: #selector(editConfigFile))
-        editButton.frame = NSRect(x: 20, y: 350, width: 100, height: 25)
-        contentView.addSubview(editButton)
-        
-        // Reload config button
-        let reloadButton = NSButton(title: "Reload Config", target: self, action: #selector(reloadConfigFile))
-        reloadButton.frame = NSRect(x: 130, y: 350, width: 110, height: 25)
-        contentView.addSubview(reloadButton)
-        
-        // Server list label
-        let serverListLabel = NSTextField(labelWithString: "Available MCP Servers:")
-        serverListLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        serverListLabel.frame = NSRect(x: 20, y: 310, width: 200, height: 20)
-        contentView.addSubview(serverListLabel)
-        
-        // Server table view (placeholder for future implementation)
-        let scrollView = NSScrollView(frame: NSRect(x: 20, y: 80, width: 560, height: 220))
-        let tableView = NSTableView()
-        
-        // Configure table
-        let nameColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
-        nameColumn.title = "Server Name"
-        nameColumn.width = 150
-        tableView.addTableColumn(nameColumn)
-        
-        let statusColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("status"))
-        statusColumn.title = "Status"
-        statusColumn.width = 100
-        tableView.addTableColumn(statusColumn)
-        
-        let commandColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("command"))
-        commandColumn.title = "Command"
-        commandColumn.width = 300
-        tableView.addTableColumn(commandColumn)
-        
-        tableView.headerView?.wantsLayer = true
-        tableView.gridStyleMask = [.solidHorizontalGridLineMask, .solidVerticalGridLineMask]
-        
-        scrollView.documentView = tableView
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        contentView.addSubview(scrollView)
-        
-        // Status label
-        let statusLabel = NSTextField(labelWithString: "Ready to configure MCP servers")
-        statusLabel.font = NSFont.systemFont(ofSize: 11)
-        statusLabel.textColor = NSColor.secondaryLabelColor
-        statusLabel.frame = NSRect(x: 20, y: 50, width: 400, height: 20)
-        contentView.addSubview(statusLabel)
-        
-        // Close button
-        let closeButton = NSButton(title: "Close", target: self, action: #selector(closeSettings))
-        closeButton.frame = NSRect(x: 505, y: 20, width: 75, height: 25)
-        contentView.addSubview(closeButton)
-        
-        settingsWindow.contentView = contentView
-        return settingsWindow
-    }
-    
-    func getCurrentConfigPath() -> String {
-        let homeDir = FileManager.default.homeDirectoryForCurrentUser
-        let configPath = homeDir.appendingPathComponent(".config/claude/claude_desktop_config.json")
-        
-        // Check if file exists, otherwise use project directory
-        if FileManager.default.fileExists(atPath: configPath.path) {
-            return configPath.path
-        } else {
-            // Use project directory as fallback
-            let projectConfig = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("claude_desktop_config.json")
-            return projectConfig.path
+        if settingsWindowController == nil {
+            settingsWindowController = SettingsWindowController()
+            settingsWindowController?.loadWindow() // Explicitly load the window
         }
-    }
-    
-    @objc func browseConfigFile() {
-        let openPanel = NSOpenPanel()
-        openPanel.title = "Select MCP Configuration File"
-        openPanel.allowedContentTypes = [.json]
-        openPanel.allowsMultipleSelection = false
-        openPanel.canChooseDirectories = false
-        openPanel.canChooseFiles = true
         
-        if openPanel.runModal() == .OK {
-            if let url = openPanel.url {
-                print("Selected config file: \(url.path)")
-                // TODO: Update config path and reload
-            }
-        }
+        settingsWindowController?.showWindow(nil)
+        settingsWindowController?.window?.center()
     }
     
-    @objc func editConfigFile() {
-        let configPath = getCurrentConfigPath()
-        let configURL = URL(fileURLWithPath: configPath)
-        
-        // Try to open with default text editor
-        NSWorkspace.shared.open(configURL)
-    }
-    
-    @objc func reloadConfigFile() {
-        let configPath = getCurrentConfigPath()
-        
-        do {
-            let configData = try Data(contentsOf: URL(fileURLWithPath: configPath))
-            let jsonObject = try JSONSerialization.jsonObject(with: configData, options: [])
-            print("✅ Config reloaded successfully from: \(configPath)")
-            print("📄 Config content: \(jsonObject)")
-            
-            // TODO: Update UI with loaded config
-            
-        } catch {
-            print("❌ Error loading config: \(error)")
-            
-            let alert = NSAlert()
-            alert.messageText = "Configuration Error"
-            alert.informativeText = "Failed to load MCP configuration file:\n\(error.localizedDescription)"
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "OK")
-            alert.runModal()
-        }
-    }
-    
-    @objc func closeSettings() {
-        // Find and close the settings window
-        for window in NSApp.windows {
-            if window.title == "Settings" {
-                window.close()
-                break
-            }
-        }
-    }
     
     @objc func newChat() {
         webView.evaluateJavaScript("clearChat();") { _, error in
@@ -1326,6 +1151,278 @@ import WebKit
         alert.addButton(withTitle: "Cancel")
         let response = alert.runModal()
         completionHandler(response == .alertFirstButtonReturn)
+    }
+}
+
+// MARK: - Settings Window Controller
+
+class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    private var mcpConfigManager = MCPConfigManager()
+    private var servers: [MCPServerConfig] = []
+    private var tableView: NSTableView!
+    private var configPathField: NSTextField!
+    private var statusLabel: NSTextField!
+    
+    override func loadWindow() {
+        let settingsRect = NSRect(x: 0, y: 0, width: 600, height: 500)
+        let settingsWindow = NSWindow(
+            contentRect: settingsRect,
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        
+        settingsWindow.title = "Settings"
+        settingsWindow.level = .floating
+        settingsWindow.delegate = self
+        self.window = settingsWindow
+        
+        setupSettingsContent()
+        loadMCPServers()
+    }
+    
+    private func setupSettingsContent() {
+        guard let window = window else { return }
+        
+        let contentView = NSView(frame: window.contentRect(forFrameRect: window.frame))
+        contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        
+        // Title label
+        let titleLabel = NSTextField(labelWithString: "MCP Server Configuration")
+        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        titleLabel.frame = NSRect(x: 20, y: 450, width: 560, height: 25)
+        contentView.addSubview(titleLabel)
+        
+        // Description label
+        let descLabel = NSTextField(labelWithString: "Manage Model Context Protocol (MCP) servers for enhanced AI capabilities.")
+        descLabel.font = NSFont.systemFont(ofSize: 12)
+        descLabel.textColor = NSColor.secondaryLabelColor
+        descLabel.frame = NSRect(x: 20, y: 425, width: 560, height: 20)
+        contentView.addSubview(descLabel)
+        
+        // Config file path label
+        let configPathLabel = NSTextField(labelWithString: "Configuration File:")
+        configPathLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        configPathLabel.frame = NSRect(x: 20, y: 390, width: 120, height: 20)
+        contentView.addSubview(configPathLabel)
+        
+        // Config file path field
+        configPathField = NSTextField()
+        configPathField.stringValue = mcpConfigManager.getCurrentConfigPath()
+        configPathField.isEditable = false
+        configPathField.backgroundColor = NSColor.controlBackgroundColor
+        configPathField.frame = NSRect(x: 145, y: 388, width: 350, height: 22)
+        contentView.addSubview(configPathField)
+        
+        // Browse button
+        let browseButton = NSButton(title: "Browse...", target: self, action: #selector(browseConfigFile))
+        browseButton.frame = NSRect(x: 505, y: 386, width: 75, height: 25)
+        contentView.addSubview(browseButton)
+        
+        // Edit config button
+        let editButton = NSButton(title: "Edit Config", target: self, action: #selector(editConfigFile))
+        editButton.frame = NSRect(x: 20, y: 350, width: 100, height: 25)
+        contentView.addSubview(editButton)
+        
+        // Reload config button
+        let reloadButton = NSButton(title: "Reload Config", target: self, action: #selector(reloadConfigFile))
+        reloadButton.frame = NSRect(x: 130, y: 350, width: 110, height: 25)
+        contentView.addSubview(reloadButton)
+        
+        // Server list label
+        let serverListLabel = NSTextField(labelWithString: "Available MCP Servers:")
+        serverListLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        serverListLabel.frame = NSRect(x: 20, y: 310, width: 200, height: 20)
+        contentView.addSubview(serverListLabel)
+        
+        // Server table view
+        let scrollView = NSScrollView(frame: NSRect(x: 20, y: 80, width: 560, height: 220))
+        tableView = NSTableView()
+        
+        // Configure table columns
+        let nameColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        nameColumn.title = "Server Name"
+        nameColumn.width = 150
+        tableView.addTableColumn(nameColumn)
+        
+        let statusColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("status"))
+        statusColumn.title = "Status"
+        statusColumn.width = 100
+        tableView.addTableColumn(statusColumn)
+        
+        let commandColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("command"))
+        commandColumn.title = "Command"
+        commandColumn.width = 300
+        tableView.addTableColumn(commandColumn)
+        
+        tableView.headerView?.wantsLayer = true
+        tableView.gridStyleMask = [.solidHorizontalGridLineMask, .solidVerticalGridLineMask]
+        tableView.dataSource = self
+        tableView.delegate = self
+        
+        scrollView.documentView = tableView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        contentView.addSubview(scrollView)
+        
+        // Status label
+        statusLabel = NSTextField(labelWithString: "Ready to configure MCP servers")
+        statusLabel.font = NSFont.systemFont(ofSize: 11)
+        statusLabel.textColor = NSColor.secondaryLabelColor
+        statusLabel.frame = NSRect(x: 20, y: 50, width: 400, height: 20)
+        contentView.addSubview(statusLabel)
+        
+        // Close button
+        let closeButton = NSButton(title: "Close", target: self, action: #selector(closeSettings))
+        closeButton.frame = NSRect(x: 505, y: 20, width: 75, height: 25)
+        contentView.addSubview(closeButton)
+        
+        window.contentView = contentView
+    }
+    
+    private func loadMCPServers() {
+        do {
+            servers = try mcpConfigManager.loadMCPServers()
+            DispatchQueue.main.async {
+                self.tableView.reloadData()
+                self.statusLabel.stringValue = "Loaded \(self.servers.count) MCP servers"
+            }
+        } catch {
+            DispatchQueue.main.async {
+                self.statusLabel.stringValue = "Error loading config: \(error.localizedDescription)"
+            }
+        }
+    }
+    
+    // MARK: - Button Actions
+    
+    @objc private func browseConfigFile() {
+        let openPanel = NSOpenPanel()
+        openPanel.title = "Select MCP Configuration File"
+        openPanel.allowedContentTypes = [.json]
+        openPanel.allowsMultipleSelection = false
+        openPanel.canChooseDirectories = false
+        openPanel.canChooseFiles = true
+        
+        if openPanel.runModal() == .OK {
+            if let url = openPanel.url {
+                mcpConfigManager.setConfigPath(url.path)
+                configPathField.stringValue = url.path
+                loadMCPServers()
+            }
+        }
+    }
+    
+    @objc private func editConfigFile() {
+        let configPath = mcpConfigManager.getCurrentConfigPath()
+        let configURL = URL(fileURLWithPath: configPath)
+        NSWorkspace.shared.open(configURL)
+    }
+    
+    @objc private func reloadConfigFile() {
+        loadMCPServers()
+    }
+    
+    @objc private func closeSettings() {
+        window?.close()
+    }
+    
+    // MARK: - NSTableViewDataSource
+    
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        return servers.count
+    }
+    
+    func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
+        guard row < servers.count else { return nil }
+        let server = servers[row]
+        
+        switch tableColumn?.identifier.rawValue {
+        case "name":
+            return server.name
+        case "status":
+            return server.enabled ? "Enabled" : "Disabled"
+        case "command":
+            let fullCommand = ([server.command] + server.args).joined(separator: " ")
+            return fullCommand
+        default:
+            return nil
+        }
+    }
+    
+    // MARK: - NSWindowDelegate
+    
+    func windowWillClose(_ notification: Notification) {
+        // Clean up references to prevent crashes
+        tableView.dataSource = nil
+        tableView.delegate = nil
+    }
+}
+
+// MARK: - MCP Configuration Manager
+
+class MCPConfigManager {
+    private var configPath: String?
+    
+    func getCurrentConfigPath() -> String {
+        if let customPath = configPath {
+            return customPath
+        }
+        
+        let homeDir = FileManager.default.homeDirectoryForCurrentUser
+        let configPath = homeDir.appendingPathComponent(".config/claude/claude_desktop_config.json")
+        
+        // Check if file exists, otherwise use project directory
+        if FileManager.default.fileExists(atPath: configPath.path) {
+            return configPath.path
+        } else {
+            // Use project directory as fallback
+            let projectConfig = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("claude_desktop_config.json")
+            return projectConfig.path
+        }
+    }
+    
+    func setConfigPath(_ path: String) {
+        configPath = path
+    }
+    
+    func loadMCPServers() throws -> [MCPServerConfig] {
+        let configPath = getCurrentConfigPath()
+        let configURL = URL(fileURLWithPath: configPath)
+        
+        guard FileManager.default.fileExists(atPath: configPath) else {
+            throw MCPError(code: -1, message: "Config file not found at: \(configPath)")
+        }
+        
+        let configData = try Data(contentsOf: configURL)
+        let jsonObject = try JSONSerialization.jsonObject(with: configData, options: [])
+        
+        guard let configDict = jsonObject as? [String: Any],
+              let mcpServersDict = configDict["mcpServers"] as? [String: Any] else {
+            throw MCPError(code: -2, message: "Invalid config format - missing mcpServers")
+        }
+        
+        var servers: [MCPServerConfig] = []
+        
+        for (serverName, serverData) in mcpServersDict {
+            guard let serverDict = serverData as? [String: Any] else { continue }
+            
+            let command = serverDict["command"] as? String ?? ""
+            let args = serverDict["args"] as? [String] ?? []
+            let enabled = serverDict["enabled"] as? Bool ?? true
+            
+            let server = MCPServerConfig(
+                name: serverName,
+                command: command,
+                args: args,
+                enabled: enabled
+            )
+            servers.append(server)
+        }
+        
+        return servers
     }
 }
 
