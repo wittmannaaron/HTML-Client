@@ -198,6 +198,12 @@ import WebKit
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ollama Chat</title>
+    
+    <!-- Markdown and Syntax Highlighting Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/lib/highlight.min.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.9.0/styles/github.min.css">
+    
     <style>
         * {
             box-sizing: border-box;
@@ -384,6 +390,112 @@ import WebKit
         #chat-container::-webkit-scrollbar-thumb:hover {
             background: #a8a8a8;
         }
+        
+        /* Markdown Styling */
+        .message h1, .message h2, .message h3, .message h4, .message h5, .message h6 {
+            margin: 16px 0 8px 0;
+            font-weight: 600;
+            line-height: 1.25;
+        }
+        
+        .message h1 { font-size: 2em; border-bottom: 1px solid #eaecef; padding-bottom: 8px; }
+        .message h2 { font-size: 1.5em; border-bottom: 1px solid #eaecef; padding-bottom: 8px; }
+        .message h3 { font-size: 1.25em; }
+        .message h4 { font-size: 1em; }
+        .message h5 { font-size: 0.875em; }
+        .message h6 { font-size: 0.85em; color: #6a737d; }
+        
+        .message p {
+            margin: 8px 0;
+            line-height: 1.6;
+        }
+        
+        .message ul, .message ol {
+            margin: 8px 0;
+            padding-left: 20px;
+        }
+        
+        .message li {
+            margin: 4px 0;
+        }
+        
+        .message blockquote {
+            margin: 16px 0;
+            padding: 0 16px;
+            border-left: 4px solid #dfe2e5;
+            color: #6a737d;
+            background: #f6f8fa;
+        }
+        
+        .message code {
+            background: #f3f4f6;
+            padding: 2px 4px;
+            border-radius: 3px;
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+            font-size: 0.85em;
+        }
+        
+        .message pre {
+            background: #f6f8fa;
+            border: 1px solid #e1e4e8;
+            border-radius: 6px;
+            padding: 16px;
+            overflow: auto;
+            margin: 16px 0;
+            line-height: 1.45;
+        }
+        
+        .message pre code {
+            background: transparent;
+            border: none;
+            padding: 0;
+            font-size: 0.875em;
+        }
+        
+        .message table {
+            border-collapse: collapse;
+            width: 100%;
+            margin: 16px 0;
+            border: 1px solid #e1e4e8;
+        }
+        
+        .message th, .message td {
+            border: 1px solid #e1e4e8;
+            padding: 8px 12px;
+            text-align: left;
+        }
+        
+        .message th {
+            background: #f6f8fa;
+            font-weight: 600;
+        }
+        
+        .message tbody tr:nth-child(even) {
+            background: #f9f9f9;
+        }
+        
+        .message img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 4px;
+            margin: 8px 0;
+        }
+        
+        .message a {
+            color: #0366d6;
+            text-decoration: none;
+        }
+        
+        .message a:hover {
+            text-decoration: underline;
+        }
+        
+        .message hr {
+            height: 0;
+            margin: 24px 0;
+            border: 0;
+            border-top: 1px solid #e1e4e8;
+        }
     </style>
 </head>
 <body>
@@ -429,6 +541,34 @@ import WebKit
         // State
         let contextTokens = [];
         let chatHistory = [];
+        
+        // Configure marked for GitHub-flavored markdown
+        marked.setOptions({
+            breaks: true,
+            gfm: true,
+            tables: true,
+            sanitize: false,
+            highlight: function(code, lang) {
+                if (lang && hljs.getLanguage(lang)) {
+                    try {
+                        return hljs.highlight(code, { language: lang }).value;
+                    } catch (err) {
+                        console.warn('Highlight.js error:', err);
+                    }
+                }
+                return hljs.highlightAuto(code).value;
+            }
+        });
+        
+        // Markdown rendering function
+        function renderMarkdown(text) {
+            try {
+                return marked.parse(text);
+            } catch (error) {
+                console.error('Markdown parsing error:', error);
+                return text; // Fallback to plain text
+            }
+        }
 
         // Event Listeners
         sendBtn.addEventListener('click', sendMessage);
@@ -521,12 +661,19 @@ import WebKit
                 'System': '⚙️'
             };
             
-            // Einfache HTML-Behandlung ohne marked.js dependency
-            const formattedContent = content
-                .replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>')
-                .replace(/\\*(.*?)\\*/g, '<em>$1</em>')
-                .replace(/`(.*?)`/g, '<code>$1</code>')
-                .replace(/\\n/g, '<br>');
+            let formattedContent;
+            
+            // Use markdown rendering for Bot messages, simple formatting for others
+            if (sender === 'Bot') {
+                formattedContent = renderMarkdown(content);
+            } else {
+                // Simple HTML formatting for User and System messages
+                formattedContent = content
+                    .replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>')
+                    .replace(/\\*(.*?)\\*/g, '<em>$1</em>')
+                    .replace(/`(.*?)`/g, '<code>$1</code>')
+                    .replace(/\\n/g, '<br>');
+            }
             
             messageElement.innerHTML = `<strong>${senderEmoji[sender]} ${sender}:</strong> ${formattedContent}`;
             
@@ -925,7 +1072,32 @@ import WebKit
     // MARK: - WKNavigationDelegate
     
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        print("🔗 Navigation to: \(navigationAction.request.url?.absoluteString ?? "unknown")")
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        
+        // Allow navigation for initial page load and same-origin requests
+        if navigationAction.navigationType == .other || url.scheme == "data" || url.scheme == "about" {
+            print("🔗 Allowing internal navigation to: \(url.absoluteString)")
+            decisionHandler(.allow)
+            return
+        }
+        
+        // Intercept link clicks and open in default application
+        if navigationAction.navigationType == .linkActivated {
+            print("🔗 Opening external link in default application: \(url.absoluteString)")
+            
+            // Open URL in default application (browser for web links, appropriate app for files)
+            NSWorkspace.shared.open(url)
+            
+            // Cancel navigation in WebKit
+            decisionHandler(.cancel)
+            return
+        }
+        
+        // Allow other types of navigation
+        print("🔗 Navigation to: \(url.absoluteString)")
         decisionHandler(.allow)
     }
     
