@@ -1329,6 +1329,406 @@ import WebKit
     }
 }
 
+// MARK: - MCP (Model Context Protocol) Implementation
+
+// MARK: - MCP Data Models
+
+// Simplified MCP Message structure for easier JSON handling
+struct MCPMessage: Codable {
+    let jsonrpc: String
+    let id: String?
+    let method: String?
+    let params: MCPParams?
+    let result: MCPResult?
+    let error: MCPError?
+    
+    init(id: String? = nil, method: String, params: MCPParams? = nil) {
+        self.jsonrpc = "2.0"
+        self.id = id
+        self.method = method
+        self.params = params
+        self.result = nil
+        self.error = nil
+    }
+    
+    init(id: String, result: MCPResult) {
+        self.jsonrpc = "2.0"
+        self.id = id
+        self.method = nil
+        self.params = nil
+        self.result = result
+        self.error = nil
+    }
+    
+    init(id: String?, error: MCPError) {
+        self.jsonrpc = "2.0"
+        self.id = id
+        self.method = nil
+        self.params = nil
+        self.result = nil
+        self.error = error
+    }
+}
+
+// Flexible parameter structure
+struct MCPParams: Codable {
+    var protocolVersion: String?
+    var capabilities: MCPCapabilities?
+    var clientInfo: MCPClientInfo?
+    
+    // Generic storage for other parameters
+    private var storage: [String: String] = [:]
+    
+    enum CodingKeys: CodingKey {
+        case protocolVersion, capabilities, clientInfo
+        case custom(String)
+        
+        var stringValue: String {
+            switch self {
+            case .protocolVersion: return "protocolVersion"
+            case .capabilities: return "capabilities"
+            case .clientInfo: return "clientInfo"
+            case .custom(let key): return key
+            }
+        }
+        
+        init?(stringValue: String) {
+            switch stringValue {
+            case "protocolVersion": self = .protocolVersion
+            case "capabilities": self = .capabilities
+            case "clientInfo": self = .clientInfo
+            default: self = .custom(stringValue)
+            }
+        }
+        
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+    
+    init() {}
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        protocolVersion = try container.decodeIfPresent(String.self, forKey: .protocolVersion)
+        capabilities = try container.decodeIfPresent(MCPCapabilities.self, forKey: .capabilities)
+        clientInfo = try container.decodeIfPresent(MCPClientInfo.self, forKey: .clientInfo)
+        
+        // Store any other keys
+        for key in container.allKeys {
+            if case .custom(let keyName) = key {
+                storage[keyName] = try container.decodeIfPresent(String.self, forKey: key) ?? ""
+            }
+        }
+    }
+    
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(protocolVersion, forKey: .protocolVersion)
+        try container.encodeIfPresent(capabilities, forKey: .capabilities)
+        try container.encodeIfPresent(clientInfo, forKey: .clientInfo)
+        
+        for (key, value) in storage {
+            try container.encode(value, forKey: .custom(key))
+        }
+    }
+}
+
+struct MCPCapabilities: Codable {
+    let prompts: [String]?
+    let resources: [String]?
+    let tools: [String]?
+    
+    init(prompts: [String]? = [], resources: [String]? = [], tools: [String]? = []) {
+        self.prompts = prompts
+        self.resources = resources
+        self.tools = tools
+    }
+}
+
+struct MCPClientInfo: Codable {
+    let name: String
+    let version: String
+}
+
+struct MCPResult: Codable {
+    let protocolVersion: String?
+    let capabilities: MCPCapabilities?
+    let serverInfo: MCPServerInfo?
+    let prompts: [MCPPrompt]?
+    let resources: [MCPResource]?
+    let tools: [MCPTool]?
+    
+    enum CodingKeys: String, CodingKey {
+        case protocolVersion, capabilities, serverInfo, prompts, resources, tools
+    }
+}
+
+struct MCPServerInfo: Codable {
+    let name: String
+    let version: String
+}
+
+struct MCPPrompt: Codable {
+    let name: String
+    let description: String?
+}
+
+struct MCPResource: Codable {
+    let uri: String
+    let name: String
+    let description: String?
+    let mimeType: String?
+}
+
+struct MCPTool: Codable {
+    let name: String
+    let description: String?
+    let inputSchema: [String: String]?
+}
+
+struct MCPError: Codable, Error {
+    let code: Int
+    let message: String
+    let data: String?
+    
+    // Standard MCP error codes
+    static let parseError = MCPError(code: -32700, message: "Parse error")
+    static let invalidRequest = MCPError(code: -32600, message: "Invalid Request")
+    static let methodNotFound = MCPError(code: -32601, message: "Method not found")
+    static let invalidParams = MCPError(code: -32602, message: "Invalid params")
+    static let internalError = MCPError(code: -32603, message: "Internal error")
+    static let serverError = MCPError(code: -32000, message: "Server error")
+    
+    init(code: Int, message: String, data: String? = nil) {
+        self.code = code
+        self.message = message
+        self.data = data
+    }
+}
+
+struct MCPServerConfig: Codable, Identifiable {
+    var id = UUID()
+    var name: String
+    var command: String
+    var args: [String]
+    var enabled: Bool = true
+    var capabilities: [String] = ["text"]
+    
+    enum CodingKeys: String, CodingKey {
+        case name, command, args, enabled, capabilities
+    }
+}
+
+// MARK: - MCP Client Implementation
+
+class MCPClient: ObservableObject {
+    private var process: Process?
+    private var inputPipe: Pipe?
+    private var outputPipe: Pipe?
+    private var isConnected = false
+    private let serverConfig: MCPServerConfig
+    private var messageHandlers: [String: (MCPMessage) -> Void] = [:]
+    private var pendingRequests: [String: (Result<MCPMessage, Error>) -> Void] = [:]
+    
+    @Published var connectionStatus: String = "Disconnected"
+    @Published var lastError: String?
+    
+    init(serverConfig: MCPServerConfig) {
+        self.serverConfig = serverConfig
+    }
+    
+    func connect() async throws {
+        guard !isConnected else { return }
+        
+        DispatchQueue.main.async {
+            self.connectionStatus = "Connecting..."
+        }
+        
+        // Setup process for MCP server
+        process = Process()
+        process?.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        
+        var arguments = [serverConfig.command]
+        arguments.append(contentsOf: serverConfig.args)
+        process?.arguments = arguments
+        
+        // Setup pipes for communication
+        inputPipe = Pipe()
+        outputPipe = Pipe()
+        
+        process?.standardInput = inputPipe
+        process?.standardOutput = outputPipe
+        process?.standardError = Pipe() // Capture errors
+        
+        do {
+            try process?.run()
+            isConnected = true
+            
+            DispatchQueue.main.async {
+                self.connectionStatus = "Connected"
+            }
+            
+            // Start reading messages
+            startReading()
+            
+            // Send initialization
+            try await initialize()
+            
+        } catch {
+            DispatchQueue.main.async {
+                self.connectionStatus = "Failed"
+                self.lastError = error.localizedDescription
+            }
+            throw error
+        }
+    }
+    
+    func disconnect() {
+        guard isConnected else { return }
+        
+        process?.terminate()
+        process = nil
+        isConnected = false
+        
+        DispatchQueue.main.async {
+            self.connectionStatus = "Disconnected"
+        }
+    }
+    
+    private func initialize() async throws {
+        var params = MCPParams()
+        params.protocolVersion = "2024-11-05"
+        params.capabilities = MCPCapabilities()
+        params.clientInfo = MCPClientInfo(name: "OllamaChat", version: "0.8.0")
+        
+        let initMessage = MCPMessage(
+            id: UUID().uuidString,
+            method: "initialize",
+            params: params
+        )
+        
+        _ = try await sendMessage(initMessage)
+    }
+    
+    func sendMessage(_ message: MCPMessage) async throws -> MCPMessage {
+        guard let inputPipe = inputPipe, isConnected else {
+            throw MCPError.serverError
+        }
+        
+        return try await withCheckedThrowingContinuation { continuation in
+            do {
+                let encoder = JSONEncoder()
+                let messageData = try encoder.encode(message)
+                
+                // Add newline for JSONRPC over stdio
+                var dataWithNewline = messageData
+                dataWithNewline.append("\n".data(using: .utf8)!)
+                
+                if let messageId = message.id {
+                    pendingRequests[messageId] = continuation.resume
+                }
+                
+                inputPipe.fileHandleForWriting.write(dataWithNewline)
+                
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+    
+    private func startReading() {
+        guard let outputPipe = outputPipe else { return }
+        
+        outputPipe.fileHandleForReading.readabilityHandler = { fileHandle in
+            let data = fileHandle.availableData
+            guard !data.isEmpty else { return }
+            
+            if let jsonString = String(data: data, encoding: .utf8) {
+                // Split by newlines for multiple messages
+                let lines = jsonString.components(separatedBy: .newlines)
+                for line in lines {
+                    guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                    self.handleIncomingMessage(line)
+                }
+            }
+        }
+    }
+    
+    private func handleIncomingMessage(_ jsonString: String) {
+        do {
+            let data = jsonString.data(using: .utf8)!
+            let message = try JSONDecoder().decode(MCPMessage.self, from: data)
+            
+            // Handle response to pending request
+            if let messageId = message.id,
+               let handler = pendingRequests.removeValue(forKey: messageId) {
+                if let error = message.error {
+                    handler(.failure(error))
+                } else {
+                    handler(.success(message))
+                }
+                return
+            }
+            
+            // Handle server-initiated messages (notifications)
+            if let method = message.method {
+                messageHandlers[method]?(message)
+            }
+            
+        } catch {
+            print("Error decoding MCP message: \(error)")
+            DispatchQueue.main.async {
+                self.lastError = "Message decode error: \(error.localizedDescription)"
+            }
+        }
+    }
+    
+    // High-level API methods
+    func listPrompts() async throws -> [MCPPrompt] {
+        let message = MCPMessage(
+            id: UUID().uuidString,
+            method: "prompts/list"
+        )
+        
+        let response = try await sendMessage(message)
+        return response.result?.prompts ?? []
+    }
+    
+    func listResources() async throws -> [MCPResource] {
+        let message = MCPMessage(
+            id: UUID().uuidString,
+            method: "resources/list"
+        )
+        
+        let response = try await sendMessage(message)
+        return response.result?.resources ?? []
+    }
+    
+    func listTools() async throws -> [MCPTool] {
+        let message = MCPMessage(
+            id: UUID().uuidString,
+            method: "tools/list"
+        )
+        
+        let response = try await sendMessage(message)
+        return response.result?.tools ?? []
+    }
+    
+    func callTool(name: String, arguments: [String: String] = [:]) async throws -> MCPResult? {
+        var params = MCPParams()
+        // Add tool-specific parameters here
+        
+        let message = MCPMessage(
+            id: UUID().uuidString,
+            method: "tools/call",
+            params: params
+        )
+        
+        let response = try await sendMessage(message)
+        return response.result
+    }
+}
+
 // MARK: - App Entry Point
 
 let app = NSApplication.shared
