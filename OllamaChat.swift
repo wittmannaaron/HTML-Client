@@ -1,0 +1,674 @@
+#!/usr/bin/env swift
+
+import Cocoa
+import WebKit
+
+@objc class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+    var window: NSWindow!
+    var webView: WKWebView!
+    
+    func applicationDidFinishLaunching(_ aNotification: Notification) {
+        // App als GUI-App konfigurieren
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        
+        setupWindow()
+        setupWebView()
+        loadHTMLContent()
+    }
+    
+    func setupWindow() {
+        let windowRect = NSRect(x: 100, y: 100, width: 1000, height: 700)
+        window = NSWindow(
+            contentRect: windowRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        
+        window.title = "🦙 Ollama Chat"
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        
+        // Custom App Icon erstellen
+        createCustomAppIcon()
+    }
+    
+    func setupWebView() {
+        let webConfiguration = WKWebViewConfiguration()
+        
+        // Grundlegende Berechtigungen setzen
+        webConfiguration.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        webConfiguration.setValue(true, forKey: "allowUniversalAccessFromFileURLs")
+        webConfiguration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        webConfiguration.preferences.setValue(true, forKey: "javaScriptCanAccessClipboard")
+        webConfiguration.preferences.setValue(true, forKey: "DOMPasteAllowed")
+        // JavaScript ist standardmäßig aktiviert, keine explizite Einstellung nötig
+        
+        // User Content Controller für CORS
+        let userContentController = WKUserContentController()
+        
+        let corsScript = """
+        console.log('🔧 WebKit CORS override loaded');
+        
+        const originalFetch = window.fetch;
+        window.fetch = function(url, options = {}) {
+            console.log('📡 Fetch request to:', url);
+            
+            const newOptions = {
+                ...options,
+                mode: 'cors',
+                credentials: 'omit',
+                cache: 'no-cache',
+                referrerPolicy: 'no-referrer'
+            };
+            
+            if (newOptions.headers) {
+                delete newOptions.headers['Origin'];
+                delete newOptions.headers['Referer'];
+            }
+            
+            return originalFetch(url, newOptions)
+                .then(response => {
+                    console.log('✅ Fetch success:', response.status);
+                    return response;
+                })
+                .catch(error => {
+                    console.log('❌ Fetch error:', error);
+                    return originalFetch(url, {
+                        ...newOptions,
+                        mode: 'no-cors'
+                    }).then(response => {
+                        console.log('🔄 Fallback success:', response.status);
+                        return response;
+                    });
+                });
+        };
+        """
+        
+        let corsUserScript = WKUserScript(source: corsScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        userContentController.addUserScript(corsUserScript)
+        webConfiguration.userContentController = userContentController
+        
+        // Sicherheitsbeschränkungen lockern
+        if #available(macOS 10.15, *) {
+            webConfiguration.limitsNavigationsToAppBoundDomains = false
+        }
+        if #available(macOS 11.0, *) {
+            webConfiguration.defaultWebpagePreferences.allowsContentJavaScript = true
+        }
+        
+        // WebView erstellen und konfigurieren
+        webView = WKWebView(frame: .zero, configuration: webConfiguration)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsMagnification = false
+        
+        // WebView zum Window hinzufügen
+        window.contentView = webView
+    }
+    
+    func loadHTMLContent() {
+        let htmlContent = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ollama Chat</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .container {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+        
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #f0f0f0;
+        }
+        
+        h1 {
+            color: #333;
+            margin: 0;
+            font-size: 24px;
+            font-weight: 600;
+        }
+        
+        .status-indicator {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background-color: #ff4757;
+            transition: background-color 0.3s;
+        }
+        
+        .status-indicator.connected {
+            background-color: #2ed573;
+        }
+        
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+        
+        select, input[type="text"], button {
+            padding: 12px 16px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: inherit;
+            transition: all 0.3s;
+        }
+        
+        select {
+            flex: 1;
+            min-width: 200px;
+            background: white;
+        }
+        
+        button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            cursor: pointer;
+            font-weight: 500;
+            white-space: nowrap;
+        }
+        
+        button:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+        
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+        
+        #chat-container {
+            flex: 1;
+            min-height: 300px;
+            overflow-y: auto;
+            border: 1px solid #e0e0e0;
+            border-radius: 10px;
+            padding: 20px;
+            margin-bottom: 20px;
+            background: #fafafa;
+            scroll-behavior: smooth;
+        }
+        
+        .message {
+            margin-bottom: 15px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            line-height: 1.6;
+            animation: slideIn 0.3s ease-out;
+            word-wrap: break-word;
+        }
+        
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .user-message {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            margin-left: 40px;
+            border-bottom-right-radius: 4px;
+        }
+        
+        .bot-message {
+            background: white;
+            margin-right: 40px;
+            border: 1px solid #e0e0e0;
+            border-bottom-left-radius: 4px;
+        }
+        
+        .system-message {
+            background: #fff3cd;
+            color: #856404;
+            font-style: italic;
+            border-left: 4px solid #ffc107;
+            text-align: center;
+            margin: 10px 20px;
+        }
+        
+        .input-section {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 15px;
+        }
+        
+        #user-input {
+            flex: 1;
+            min-height: 50px;
+            resize: vertical;
+            font-family: inherit;
+            font-size: 16px;  /* <-- Hier wird die Schriftgröße definiert */
+            border-radius: 8px;
+        }
+        
+        #send-btn {
+            align-self: flex-end;
+            height: 50px;
+            min-width: 80px;
+        }
+        
+        /* Scrollbar styling */
+        #chat-container::-webkit-scrollbar {
+            width: 8px;
+        }
+        
+        #chat-container::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 4px;
+        }
+        
+        #chat-container::-webkit-scrollbar-thumb {
+            background: #c1c1c1;
+            border-radius: 4px;
+        }
+        
+        #chat-container::-webkit-scrollbar-thumb:hover {
+            background: #a8a8a8;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🦙 Ollama Chat (WebKit)</h1>
+            <div class="status-indicator" id="status-indicator" title="Nicht verbunden"></div>
+        </div>
+        
+        <div class="controls">
+            <select id="llm-select">
+                <option value="">Wähle ein LLM...</option>
+            </select>
+            <button id="check-connection">🔗 Verbindung prüfen</button>
+            <button id="clear-chat">🗑️ Chat leeren</button>
+            <button id="debug-test">🔧 Debug Test</button>
+        </div>
+        
+        <div id="chat-container"></div>
+        
+        <div class="input-section">
+            <textarea id="user-input" placeholder="Geben Sie Ihre Nachricht ein..." rows="3"></textarea>
+            <button id="send-btn">📤 Senden</button>
+        </div>
+    </div>
+
+    <script>
+        const OLLAMA_BASE_URL = 'http://localhost:11434';
+        
+        console.log('🚀 WebKit Ollama Chat loaded');
+        console.log('🔗 Target URL:', OLLAMA_BASE_URL);
+        
+        // DOM Elemente
+        const chatContainer = document.getElementById('chat-container');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const llmSelect = document.getElementById('llm-select');
+        const checkConnectionBtn = document.getElementById('check-connection');
+        const clearChatBtn = document.getElementById('clear-chat');
+        const debugTestBtn = document.getElementById('debug-test');
+        const statusIndicator = document.getElementById('status-indicator');
+        
+        // State
+        let contextTokens = [];
+        let chatHistory = [];
+
+        // Event Listeners
+        sendBtn.addEventListener('click', sendMessage);
+        userInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+        checkConnectionBtn.addEventListener('click', checkConnection);
+        clearChatBtn.addEventListener('click', clearChat);
+        debugTestBtn.addEventListener('click', debugTest);
+
+        function updateStatusIndicator(connected) {
+            if (connected) {
+                statusIndicator.classList.add('connected');
+                statusIndicator.title = 'Mit Ollama verbunden';
+            } else {
+                statusIndicator.classList.remove('connected');
+                statusIndicator.title = 'Nicht verbunden';
+            }
+        }
+
+        function debugTest() {
+            appendMessage('System', '🔧 Starte Debug-Test...');
+            appendMessage('System', `📡 Test 1: Fetch zu ${OLLAMA_BASE_URL}/api/tags`);
+            
+            fetch(`${OLLAMA_BASE_URL}/api/tags`)
+                .then(response => {
+                    appendMessage('System', `✅ Test 1 OK: Status ${response.status}`);
+                    return response.text();
+                })
+                .then(text => {
+                    appendMessage('System', `📄 Antwort (erste 200 Zeichen): ${text.substring(0, 200)}...`);
+                })
+                .catch(error => {
+                    appendMessage('System', `❌ Test 1 Fehler: ${error.message}`);
+                    console.error('Debug Test Error:', error);
+                });
+        }
+
+        async function loadLLMs() {
+            try {
+                const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`);
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const data = await response.json();
+                const models = data.models || [];
+
+                llmSelect.innerHTML = '<option value="">Wähle ein LLM...</option>';
+                models.forEach(model => {
+                    const option = document.createElement('option');
+                    option.value = model.name;
+                    option.textContent = `${model.name} (${(model.size / 1024 / 1024 / 1024).toFixed(1)} GB)`;
+                    llmSelect.appendChild(option);
+                });
+                
+                updateStatusIndicator(true);
+            } catch (error) {
+                console.error('Fehler beim Laden der LLMs:', error);
+                appendMessage('System', `❌ Fehler beim Laden der LLMs: ${error.message}`);
+                updateStatusIndicator(false);
+            }
+        }
+
+        function appendMessage(sender, content) {
+            const messageElement = document.createElement('div');
+            messageElement.className = `message ${sender.toLowerCase()}-message`;
+            
+            const senderEmoji = {
+                'User': '👤',
+                'Bot': '🤖',
+                'System': '⚙️'
+            };
+            
+            // Einfache HTML-Behandlung ohne marked.js dependency
+            const formattedContent = content
+                .replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>')
+                .replace(/\\*(.*?)\\*/g, '<em>$1</em>')
+                .replace(/`(.*?)`/g, '<code>$1</code>')
+                .replace(/\\n/g, '<br>');
+            
+            messageElement.innerHTML = `<strong>${senderEmoji[sender]} ${sender}:</strong> ${formattedContent}`;
+            
+            chatContainer.appendChild(messageElement);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            
+            chatHistory.push({ sender, content, timestamp: new Date().toISOString() });
+        }
+
+        async function sendMessage() {
+            const message = userInput.value.trim();
+            if (!message || !llmSelect.value) {
+                if (!message) {
+                    appendMessage('System', '⚠️ Bitte geben Sie eine Nachricht ein.');
+                } else {
+                    appendMessage('System', '⚠️ Bitte wählen Sie ein LLM aus.');
+                }
+                return;
+            }
+            
+            appendMessage('User', message);
+            userInput.value = '';
+            sendBtn.disabled = true;
+            sendBtn.textContent = '⏳ Sende...';
+            
+            try {
+                const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        model: llmSelect.value,
+                        prompt: message,
+                        stream: false,
+                        context: contextTokens
+                    })
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const data = await response.json();
+                appendMessage('Bot', data.response || 'Keine Antwort erhalten.');
+                
+                if (data.context) {
+                    contextTokens = data.context;
+                }
+                
+                updateStatusIndicator(true);
+            } catch (error) {
+                appendMessage('System', `❌ Fehler: ${error.message}`);
+                updateStatusIndicator(false);
+            } finally {
+                sendBtn.disabled = false;
+                sendBtn.textContent = '📤 Senden';
+            }
+        }
+
+        async function checkConnection() {
+            checkConnectionBtn.disabled = true;
+            checkConnectionBtn.textContent = '🔄 Prüfe...';
+            
+            try {
+                const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`);
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                const data = await response.json();
+                updateStatusIndicator(true);
+                await loadLLMs();
+            } catch (error) {
+                appendMessage('System', `❌ Verbindungsfehler: ${error.message}`);
+                updateStatusIndicator(false);
+            } finally {
+                checkConnectionBtn.disabled = false;
+                checkConnectionBtn.textContent = '🔗 Verbindung prüfen';
+            }
+        }
+
+        function clearChat() {
+            chatContainer.innerHTML = '';
+            chatHistory = [];
+            contextTokens = [];
+        }
+
+        // Initialisierung
+        document.addEventListener('DOMContentLoaded', function() {
+            console.log('🎯 DOM Content Loaded');
+            
+            // Kurze Verzögerung für WebKit
+            setTimeout(() => {
+                loadLLMs();
+            }, 100);
+        });
+        
+        // Fallback für den Fall, dass DOMContentLoaded bereits gefeuert wurde
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initializeApp);
+        } else {
+            initializeApp();
+        }
+        
+        function initializeApp() {
+            console.log('🎯 Initialize App');
+            if (chatContainer) {
+                setTimeout(() => {
+                    loadLLMs();
+                }, 100);
+            }
+        }
+    </script>
+</body>
+</html>
+""";
+        
+        // Base URL für lokale Ressourcen setzen
+        let baseURL = URL(string: "file:///")!
+        webView.loadHTMLString(htmlContent, baseURL: baseURL)
+        
+        // Debug-Info
+        print("🔧 Loading HTML content...")
+    }
+    
+    func createCustomAppIcon() {
+        let iconSize = NSSize(width: 512, height: 512)
+        let icon = NSImage(size: iconSize)
+        
+        icon.lockFocus()
+        
+        // Dunkler Hintergrund mit Gradient
+        let gradient = NSGradient(colors: [
+            NSColor(red: 0.2, green: 0.2, blue: 0.3, alpha: 1.0),
+            NSColor(red: 0.1, green: 0.1, blue: 0.2, alpha: 1.0)
+        ])
+        gradient?.draw(in: NSRect(origin: .zero, size: iconSize), angle: 45)
+        
+        // Abgerundete Ecken
+        let path = NSBezierPath(roundedRect: NSRect(origin: .zero, size: iconSize), xRadius: 64, yRadius: 64)
+        path.addClip()
+        
+        // Lama Emoji als Text rendern
+        let llamaText = "🦙"
+        let fontSize: CGFloat = 280
+        let font = NSFont.systemFont(ofSize: fontSize)
+        
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ]
+        
+        let attributedString = NSAttributedString(string: llamaText, attributes: attributes)
+        let textSize = attributedString.size()
+        
+        // Text zentrieren
+        let textRect = NSRect(
+            x: (iconSize.width - textSize.width) / 2,
+            y: (iconSize.height - textSize.height) / 2 + 20, // Leicht nach oben verschieben
+            width: textSize.width,
+            height: textSize.height
+        )
+        
+        attributedString.draw(in: textRect)
+        
+        // Subtiler Schatten/Glow Effekt
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.white.withAlphaComponent(0.3)
+        shadow.shadowBlurRadius = 8
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        
+        // Nochmal das Lama mit Schatten zeichnen
+        let shadowAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white,
+            .shadow: shadow
+        ]
+        
+        let shadowAttributedString = NSAttributedString(string: llamaText, attributes: shadowAttributes)
+        shadowAttributedString.draw(in: textRect)
+        
+        icon.unlockFocus()
+        
+        NSApp.applicationIconImage = icon
+    }
+    
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return true
+    }
+    
+    // MARK: - WKNavigationDelegate
+    
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        print("🔗 Navigation to: \(navigationAction.request.url?.absoluteString ?? "unknown")")
+        decisionHandler(.allow)
+    }
+    
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        print("📄 Response: \(navigationResponse.response.url?.absoluteString ?? "unknown")")
+        decisionHandler(.allow)
+    }
+    
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        print("✅ Page loaded successfully")
+    }
+    
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        print("❌ Navigation failed: \(error.localizedDescription)")
+    }
+    
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        print("❌ Provisional navigation failed: \(error.localizedDescription)")
+    }
+    
+    // MARK: - WKUIDelegate
+    
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "JavaScript Alert"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        completionHandler()
+    }
+    
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "JavaScript Confirm"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        let response = alert.runModal()
+        completionHandler(response == .alertFirstButtonReturn)
+    }
+}
+
+// MARK: - App Entry Point
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

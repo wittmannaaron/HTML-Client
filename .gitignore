@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Cleanup/Backup directories
+.cleanup/
+.temp_delete/
+
+# Build artifacts (optional - remove line below to track the built app)
+build/*.app
+
+# Temporary files
+*.tmp
+*.log
+*~
+
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+
+# Swift Package Manager
+.build/
+Packages/
+Package.pins
+Package.resolved
+
+# IDE
+.vscode/
+.idea/
