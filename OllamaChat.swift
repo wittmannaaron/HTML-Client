@@ -21,6 +21,12 @@ import WebKit
         loadHTMLContent()
     }
     
+    func applicationWillTerminate(_ aNotification: Notification) {
+        // Ensure MCP clients are properly cleaned up before app termination
+        mcpServiceManager?.disconnectAll()
+        print("🛑 Application terminating - MCP clients disconnected")
+    }
+    
     func setupWindow() {
         let windowRect = NSRect(x: 100, y: 100, width: 1000, height: 700)
         window = NSWindow(
@@ -731,8 +737,19 @@ import WebKit
                     await sendViaDirectOllama(message, llmSelect.value);
                 }
             } catch (error) {
-                appendMessage('System', `❌ Fehler: ${error.message}`);
-                updateStatusIndicator(false);
+                // Check if this is a timeout error that should trigger fallback
+                if (error.message && error.message.includes('MCP request timeout')) {
+                    console.log('MCP timeout detected, falling back to direct Ollama');
+                    try {
+                        await sendViaDirectOllama(message, llmSelect.value);
+                    } catch (ollamaError) {
+                        appendMessage('System', `❌ Fehler: ${ollamaError.message}`);
+                        updateStatusIndicator(false);
+                    }
+                } else {
+                    appendMessage('System', `❌ Fehler: ${error.message}`);
+                    updateStatusIndicator(false);
+                }
             } finally {
                 sendBtn.disabled = false;
                 sendBtn.textContent = '📤 Senden';
@@ -1318,25 +1335,40 @@ import WebKit
         
         do {
             // Send message through MCP service manager
-            let response = await mcpServiceManager?.sendMessage(prompt: prompt, model: model) ?? "No MCP response received"
+            print("🔧 Attempting to send message via MCP: \(prompt.prefix(50))...")
             
-            let escapedResponse = response
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "'", with: "\\'")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-                .replacingOccurrences(of: "\n", with: "\\n")
-                .replacingOccurrences(of: "\r", with: "\\r")
+            if mcpServiceManager == nil {
+                print("❌ MCP Service Manager is nil!")
+            } else {
+                print("✅ MCP Service Manager exists")
+            }
             
-            let escapedRequestId = requestId
-                .replacingOccurrences(of: "'", with: "\\'")
-                .replacingOccurrences(of: "\"", with: "\\\"")
+            let response = await mcpServiceManager?.sendMessage(prompt: prompt, model: model)
             
-            await MainActor.run {
-                webView.evaluateJavaScript("window.handleMCPResponse('\(escapedRequestId)', '\(escapedResponse)');") { _, error in
-                    if let error = error {
-                        print("Error handling MCP response: \(error)")
+            if let actualResponse = response {
+                print("📤 MCP response received: \(actualResponse.prefix(100))...")
+                
+                let escapedResponse = actualResponse
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "'", with: "\\'")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                    .replacingOccurrences(of: "\n", with: "\\n")
+                    .replacingOccurrences(of: "\r", with: "\\r")
+                
+                let escapedRequestId = requestId
+                    .replacingOccurrences(of: "'", with: "\\'")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                
+                await MainActor.run {
+                    webView.evaluateJavaScript("window.handleMCPResponse('\(escapedRequestId)', '\(escapedResponse)');") { _, error in
+                        if let error = error {
+                            print("Error handling MCP response: \(error)")
+                        }
                     }
                 }
+            } else {
+                print("📤 MCP returned nil - JavaScript will fall back to direct Ollama")
+                // Don't call handleMCPResponse - let JavaScript timeout and use fallback
             }
         } catch {
             print("Error in MCP message handling: \(error)")
@@ -1410,20 +1442,58 @@ class MCPServiceManager: ObservableObject {
     
     @Published var connectionStatus: [String: Bool] = [:]
     
+    deinit {
+        // Note: Cannot call async methods in deinit, cleanup will happen in applicationWillTerminate
+    }
+    
     func initializeMCPClients() async {
         do {
             servers = try configManager.loadMCPServers()
             print("🔧 Loaded \(servers.count) MCP servers from config")
             
-            // For now, just mark enabled servers as "simulated connected" to test the bridge
-            // TODO: Re-enable actual MCP client connections once bridge is stable
+            // Initialize real MCP client connections
             for server in servers where server.enabled {
-                print("🚀 Simulating connection for MCP server: \(server.name)")
-                connectionStatus[server.name] = true
-                delegate?.mcpServiceManager(self, didConnectServer: server.name)
+                print("🚀 Connecting to MCP server: \(server.name)")
+                
+                let client = MCPClient(serverConfig: server)
+                mcpClients[server.name] = client
+                
+                // Try connecting with retry logic
+                var retryCount = 0
+                let maxRetries = 3
+                var lastError: Error?
+                
+                while retryCount < maxRetries {
+                    do {
+                        try await client.connect()
+                        await MainActor.run {
+                            connectionStatus[server.name] = true
+                        }
+                        delegate?.mcpServiceManager(self, didConnectServer: server.name)
+                        print("✅ Connected to MCP server: \(server.name)")
+                        break // Success, exit retry loop
+                    } catch {
+                        lastError = error
+                        retryCount += 1
+                        print("❌ Failed to connect to MCP server \(server.name) (attempt \(retryCount)/\(maxRetries)): \(error)")
+                        
+                        if retryCount < maxRetries {
+                            // Wait before retrying (exponential backoff)
+                            let delay = pow(2.0, Double(retryCount)) // 2, 4, 8 seconds
+                            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        } else {
+                            // Max retries reached
+                            await MainActor.run {
+                                connectionStatus[server.name] = false
+                            }
+                            delegate?.mcpServiceManager(self, didDisconnectServer: server.name, error: lastError)
+                        }
+                    }
+                }
             }
             
-            print("✅ MCP Service Manager initialized with \(connectionStatus.count) simulated connections")
+            let connectedCount = connectionStatus.values.filter { $0 }.count
+            print("✅ MCP Service Manager initialized with \(connectedCount)/\(servers.count) connections")
         } catch {
             print("❌ Error loading MCP servers: \(error)")
         }
@@ -1444,15 +1514,34 @@ class MCPServiceManager: ObservableObject {
         let connectedServers = connectionStatus.filter { $0.value }.map { $0.key }
         
         if connectedServers.isEmpty {
-            print("❌ No MCP servers connected")
+            print("⚠️ No MCP servers connected - falling back to direct Ollama")
+            // Return nil to trigger JavaScript fallback to direct Ollama
             return nil
         }
         
         print("✅ Found \(connectedServers.count) connected MCP server(s): \(connectedServers.joined(separator: ", "))")
         
-        // For now, return a simple MCP response to verify the bridge is working
-        // TODO: Implement actual MCP tool calling once bridge is stable
-        return "✅ MCP Bridge Working! Connected servers: \(connectedServers.joined(separator: ", ")). This message was routed through the MCP integration layer. [Note: Actual tool calling not yet implemented - will be added once bridge is stable]"
+        // Try to use Ollama MCP server first for generate functionality
+        if let ollamaClient = mcpClients["ollama"], connectionStatus["ollama"] == true {
+            do {
+                return try await callOllamaGenerate(client: ollamaClient, prompt: prompt, model: model)
+            } catch {
+                print("❌ Error calling Ollama MCP server: \(error) - falling back to direct Ollama")
+                // Return nil to trigger JavaScript fallback to direct Ollama
+                return nil
+            }
+        }
+        
+        // If no Ollama MCP server but other servers available
+        if !connectedServers.isEmpty {
+            print("✅ Other MCP servers connected: \(connectedServers.joined(separator: ", ")) - but no Ollama MCP, falling back to direct Ollama for chat")
+            // Return nil to trigger direct Ollama fallback for chat while keeping other MCP servers available
+            return nil
+        }
+        
+        // Final fallback
+        print("⚠️ No functional MCP integration - falling back to direct Ollama")
+        return nil
     }
     
     func getAvailableTools() async -> [MCPToolInfo] {
@@ -1478,10 +1567,31 @@ class MCPServiceManager: ObservableObject {
         return allTools
     }
     
+    private func callOllamaGenerate(client: MCPClient, prompt: String, model: String) async throws -> String {
+        // Use MCP tool calling to interact with Ollama
+        let result = try await client.callTool(
+            name: "generate", 
+            arguments: [
+                "model": model,
+                "prompt": prompt,
+                "stream": false
+            ]
+        )
+        
+        // Parse the result and extract the response
+        if let content = result.content?.first?.text {
+            return content
+        } else {
+            throw MCPError.invalidResponse
+        }
+    }
+    
     func disconnectAll() {
         for (serverName, client) in mcpClients {
             client.disconnect()
-            connectionStatus[serverName] = false
+            Task { @MainActor in
+                connectionStatus[serverName] = false
+            }
             delegate?.mcpServiceManager(self, didDisconnectServer: serverName, error: nil)
         }
         mcpClients.removeAll()
@@ -1705,17 +1815,23 @@ class MCPConfigManager {
         }
         
         let homeDir = FileManager.default.homeDirectoryForCurrentUser
-        let configPath = homeDir.appendingPathComponent(".config/claude/claude_desktop_config.json")
+        let standardConfigPath = homeDir.appendingPathComponent(".config/claude/claude_desktop_config.json")
         
-        // Check if file exists, otherwise use project directory
-        if FileManager.default.fileExists(atPath: configPath.path) {
-            return configPath.path
-        } else {
-            // Use project directory as fallback
-            let projectConfig = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("claude_desktop_config.json")
-            return projectConfig.path
+        // Check if file exists in standard location
+        if FileManager.default.fileExists(atPath: standardConfigPath.path) {
+            return standardConfigPath.path
         }
+        
+        // Use absolute path to project directory as fallback
+        let projectConfigPath = "/Users/aaron/Projects/HTML-Client/claude_desktop_config.json"
+        if FileManager.default.fileExists(atPath: projectConfigPath) {
+            return projectConfigPath
+        }
+        
+        // Final fallback to current directory
+        let currentDirConfig = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("claude_desktop_config.json")
+        return currentDirConfig.path
     }
     
     func setConfigPath(_ path: String) {
@@ -1881,6 +1997,12 @@ struct MCPClientInfo: Codable {
     let version: String
 }
 
+struct MCPContent: Codable {
+    let type: String
+    let text: String?
+    let data: String?
+}
+
 struct MCPResult: Codable {
     let protocolVersion: String?
     let capabilities: MCPCapabilities?
@@ -1888,9 +2010,10 @@ struct MCPResult: Codable {
     let prompts: [MCPPrompt]?
     let resources: [MCPResource]?
     let tools: [MCPTool]?
+    let content: [MCPContent]?
     
     enum CodingKeys: String, CodingKey {
-        case protocolVersion, capabilities, serverInfo, prompts, resources, tools
+        case protocolVersion, capabilities, serverInfo, prompts, resources, tools, content
     }
 }
 
@@ -1929,6 +2052,8 @@ struct MCPError: Codable, Error {
     static let invalidParams = MCPError(code: -32602, message: "Invalid params")
     static let internalError = MCPError(code: -32603, message: "Internal error")
     static let serverError = MCPError(code: -32000, message: "Server error")
+    static let timeout = MCPError(code: -32001, message: "Connection timeout")
+    static let invalidResponse = MCPError(code: -32002, message: "Invalid response")
     
     init(code: Int, message: String, data: String? = nil) {
         self.code = code
@@ -1960,6 +2085,7 @@ class MCPClient: ObservableObject {
     private let serverConfig: MCPServerConfig
     private var messageHandlers: [String: (MCPMessage) -> Void] = [:]
     private var pendingRequests: [String: (Result<MCPMessage, Error>) -> Void] = [:]
+    private var processMonitorTask: Task<Void, Never>?
     
     @Published var connectionStatus: String = "Disconnected"
     @Published var lastError: String?
@@ -1968,11 +2094,17 @@ class MCPClient: ObservableObject {
         self.serverConfig = serverConfig
     }
     
+    deinit {
+        // Cancel monitoring task and terminate process
+        processMonitorTask?.cancel()
+        process?.terminate()
+    }
+    
     func connect() async throws {
         guard !isConnected else { return }
         
-        DispatchQueue.main.async {
-            self.connectionStatus = "Connecting..."
+        await MainActor.run {
+            connectionStatus = "Connecting..."
         }
         
         // Setup process for MCP server
@@ -1995,34 +2127,89 @@ class MCPClient: ObservableObject {
             try process?.run()
             isConnected = true
             
-            DispatchQueue.main.async {
-                self.connectionStatus = "Connected"
+            await MainActor.run {
+                connectionStatus = "Connected"
             }
             
             // Start reading messages
             startReading()
             
-            // Send initialization
-            try await initialize()
+            // Start process monitoring
+            startProcessMonitoring()
+            
+            // Send initialization with timeout
+            try await withTimeout(seconds: 10) {
+                try await self.initialize()
+            }
             
         } catch {
-            DispatchQueue.main.async {
-                self.connectionStatus = "Failed"
-                self.lastError = error.localizedDescription
+            cleanup()
+            await MainActor.run {
+                connectionStatus = "Failed"
+                lastError = error.localizedDescription
             }
             throw error
         }
     }
     
+    private func withTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                return try await operation()
+            }
+            
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw MCPError.timeout
+            }
+            
+            guard let result = try await group.next() else {
+                throw MCPError.timeout
+            }
+            
+            group.cancelAll()
+            return result
+        }
+    }
+    
+    private func startProcessMonitoring() {
+        guard let process = process else { return }
+        
+        processMonitorTask = Task {
+            // Monitor process state
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    // Wait for process termination
+                    process.waitUntilExit()
+                    await MainActor.run {
+                        if self.isConnected {
+                            self.connectionStatus = "Process Terminated"
+                            self.lastError = "MCP server process terminated unexpectedly"
+                            self.isConnected = false
+                            print("❌ MCP server process \(self.serverConfig.name) terminated unexpectedly")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    private func cleanup() {
+        processMonitorTask?.cancel()
+        process?.terminate()
+        process = nil
+        inputPipe = nil
+        outputPipe = nil
+        isConnected = false
+        pendingRequests.removeAll()
+    }
+    
     func disconnect() {
         guard isConnected else { return }
         
-        process?.terminate()
-        process = nil
-        isConnected = false
-        
-        DispatchQueue.main.async {
-            self.connectionStatus = "Disconnected"
+        cleanup()
+        Task { @MainActor in
+            connectionStatus = "Disconnected"
         }
     }
     
@@ -2056,7 +2243,9 @@ class MCPClient: ObservableObject {
                 dataWithNewline.append("\n".data(using: .utf8)!)
                 
                 if let messageId = message.id {
-                    pendingRequests[messageId] = continuation.resume
+                    pendingRequests[messageId] = { result in
+                        continuation.resume(with: result)
+                    }
                 }
                 
                 inputPipe.fileHandleForWriting.write(dataWithNewline)
@@ -2079,7 +2268,9 @@ class MCPClient: ObservableObject {
                 let lines = jsonString.components(separatedBy: .newlines)
                 for line in lines {
                     guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-                    self.handleIncomingMessage(line)
+                    Task { @MainActor in
+                        self.handleIncomingMessage(line)
+                    }
                 }
             }
         }
@@ -2108,8 +2299,8 @@ class MCPClient: ObservableObject {
             
         } catch {
             print("Error decoding MCP message: \(error)")
-            DispatchQueue.main.async {
-                self.lastError = "Message decode error: \(error.localizedDescription)"
+            Task { @MainActor in
+                lastError = "Message decode error: \(error.localizedDescription)"
             }
         }
     }
@@ -2145,18 +2336,50 @@ class MCPClient: ObservableObject {
         return response.result?.tools ?? []
     }
     
-    func callTool(name: String, arguments: [String: String] = [:]) async throws -> MCPResult? {
-        var params = MCPParams()
-        // Add tool-specific parameters here
+    func callTool(name: String, arguments: [String: Any] = [:]) async throws -> MCPResult {
+        // Create tool call message manually as JSON
+        let toolCallMessage: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": UUID().uuidString,
+            "method": "tools/call",
+            "params": [
+                "name": name,
+                "arguments": arguments
+            ]
+        ]
         
-        let message = MCPMessage(
-            id: UUID().uuidString,
-            method: "tools/call",
-            params: params
-        )
+        // Convert to JSON and send via pipe
+        guard let inputPipe = inputPipe, isConnected else {
+            throw MCPError.serverError
+        }
         
-        let response = try await sendMessage(message)
-        return response.result
+        return try await withCheckedThrowingContinuation { continuation in
+            do {
+                let jsonData = try JSONSerialization.data(withJSONObject: toolCallMessage)
+                var messageData = jsonData
+                messageData.append("\n".data(using: .utf8)!)
+                
+                inputPipe.fileHandleForWriting.write(messageData)
+                
+                // Store continuation for response handling
+                let requestId = toolCallMessage["id"] as! String
+                pendingRequests[requestId] = { result in
+                    switch result {
+                    case .success(let response):
+                        if let result = response.result {
+                            continuation.resume(returning: result)
+                        } else {
+                            continuation.resume(throwing: MCPError.invalidResponse)
+                        }
+                    case .failure(let error):
+                        continuation.resume(throwing: error)
+                    }
+                }
+                
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
     }
 }
 
