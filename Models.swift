@@ -1,4 +1,4 @@
-#!/usr/bin/env swift
+// Models.swift - MCP data models
 
 import Foundation
 

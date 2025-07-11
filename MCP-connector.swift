@@ -1,4 +1,4 @@
-#!/usr/bin/env swift
+// MCP-connector.swift - MCP client implementation
 
 import Foundation
 import Cocoa
@@ -336,7 +336,37 @@ class MCPClient: ObservableObject {
         arguments.append(contentsOf: serverConfig.args)
         process?.arguments = arguments
         
+        // Set environment variables to ensure proper PATH for Finder launch
+        var environment = ProcessInfo.processInfo.environment
+        if let existingPath = environment["PATH"] {
+            // Add common Node.js paths that might be missing when launched from Finder
+            let nodePaths = [
+                "/usr/local/bin",
+                "/opt/homebrew/bin",
+                "/opt/homebrew/lib/node_modules/.bin",
+                "/usr/local/lib/node_modules/.bin",
+                NSHomeDirectory() + "/.npm-global/bin",
+                "/usr/bin",
+                "/bin"
+            ]
+            
+            let pathComponents = existingPath.components(separatedBy: ":")
+            let missingPaths = nodePaths.filter { !pathComponents.contains($0) }
+            
+            if !missingPaths.isEmpty {
+                environment["PATH"] = (missingPaths + pathComponents).joined(separator: ":")
+                debugLog("🔧 Enhanced PATH with missing paths: \(missingPaths.joined(separator: ", "))")
+            }
+        } else {
+            // Fallback if PATH is completely missing
+            environment["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+            debugLog("🔧 Set fallback PATH")
+        }
+        
+        process?.environment = environment
+        
         debugLog("🔧 Process command: /usr/bin/env \(arguments.joined(separator: " "))")
+        debugLog("🔧 Process PATH: \(environment["PATH"] ?? "not set")")
         
         // Setup pipes for communication
         inputPipe = Pipe()

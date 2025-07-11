@@ -1,4 +1,4 @@
-#!/usr/bin/env swift
+// ViewControllers.swift - UI Controllers
 
 import Cocoa
 

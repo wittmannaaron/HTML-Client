@@ -72,8 +72,8 @@ else
     SWIFT_FILES="OllamaChat.swift"
 fi
 
-echo "🔧 Compiling: $SWIFT_FILES"
-if swiftc -framework Cocoa -framework WebKit -o "$MACOS_DIR/OllamaChat" $SWIFT_FILES; then
+echo "🔧 Compiling: $SWIFT_FILES with modules"
+if swiftc -framework Cocoa -framework WebKit -o "$MACOS_DIR/OllamaChat" $SWIFT_FILES Models.swift MCP-connector.swift Utilities.swift ViewControllers.swift; then
     echo "✅ Build successful!"
     echo "🚀 You can now run: open $APP_DIR"
     echo ""

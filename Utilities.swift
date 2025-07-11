@@ -1,4 +1,4 @@
-#!/usr/bin/env swift
+// Utilities.swift - Utility functions
 
 import Cocoa
 
