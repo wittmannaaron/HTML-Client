@@ -221,6 +221,12 @@ import WebKit
     }
     
     func loadHTMLContent() {
+        // Load JavaScript modules from system-prompt.swift
+        let systemPromptJS = SystemPromptBuilder.getSystemPromptJavaScript()
+        let toolProcessorJS = ToolCallProcessor.getToolCallProcessorJavaScript()
+        let mcpIntegrationJS = MCPIntegrationUtilities.getMCPIntegrationJavaScript()
+        let messageProcessorJS = MessageProcessor.getMessageProcessorJavaScript()
+        
         let htmlContent = """
 <!DOCTYPE html>
 <html lang="en">
@@ -756,7 +762,7 @@ import WebKit
             sendBtn.textContent = '⏳ Sende...';
             
             try {
-                // Always try direct Ollama with MCP tools integrated
+                // Use modular sendViaDirectOllama from MessageProcessor
                 await sendViaDirectOllama(message, llmSelect.value);
             } catch (error) {
                 appendMessage('System', `❌ Fehler: ${error.message}`);
@@ -767,187 +773,11 @@ import WebKit
             }
         }
         
-        // MCP integration is now handled directly in sendViaDirectOllama
-        // This function is kept for compatibility but no longer used
-        async function sendViaMCP(message, model) {
-            console.log('sendViaMCP called but deprecated - using direct Ollama with MCP tools');
-            return null;
-        }
-        
-        async function sendViaDirectOllama(message, model) {
-            // Wait for MCP tools to be loaded before building system prompt
-            await waitForMCPToolsToLoad();
-            
-            // Build system prompt with available MCP tools
-            let systemPrompt = buildSystemPromptWithMCPTools();
-            let fullPrompt = systemPrompt ? `${systemPrompt}\n\nUser: ${message}` : message;
-            
-            // Debug: Log the system prompt to verify MCP tools are included
-            if (systemPrompt) {
-                console.log('🛠️ System prompt with MCP tools:', systemPrompt.substring(0, 200) + '...');
-            } else {
-                console.log('⚠️ No MCP tools available for system prompt');
-            }
-            
-            const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    model: model,
-                    prompt: fullPrompt,
-                    stream: false,
-                    context: contextTokens
-                })
-            });
-            
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-            
-            const data = await response.json();
-            let botResponse = data.response || 'Keine Antwort erhalten.';
-            
-            // Check if the response contains tool calls
-            botResponse = await processPotentialToolCalls(botResponse);
-            
-            appendMessage('Bot', botResponse);
-            
-            if (data.context) {
-                contextTokens = data.context;
-            }
-            
-            updateStatusIndicator(true);
-        }
-        
-        function buildSystemPromptWithMCPTools() {
-            console.log('🔧 Building system prompt with MCP tools...');
-            console.log('🔧 window.mcpTools:', window.mcpTools);
-            console.log('🔧 window.mcpToolsLoaded:', window.mcpToolsLoaded);
-            
-            if (!window.mcpTools || window.mcpTools.length === 0) {
-                console.log('⚠️ No MCP tools available for system prompt');
-                return null;
-            }
-            
-            console.log(`✅ Building system prompt with ${window.mcpTools.length} MCP tools`);
-            
-            let systemPrompt = `You are a helpful AI assistant with access to filesystem tools. You can read, write, and manage files and directories to help users with their tasks.
-
-CRITICAL: When you need to use a tool, you MUST use this EXACT format (all on one line, no line breaks):
-
-<tool_call><tool_name>TOOL_NAME</tool_name><arguments>{"param1": "value1", "param2": "value2"}</arguments></tool_call>
-
-PARAMETER RULES:
-- Use ONLY the parameters that are required or explicitly needed
-- For numeric parameters like "head" or "tail", use numbers (e.g., 10) NOT strings (e.g., "10")
-- Omit optional parameters unless specifically requested
-- For read_file: only include "path" parameter unless head/tail limits are needed
-
-EXAMPLES:
-- Read entire file: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "/path/to/file.txt"}</arguments></tool_call>
-- Read first 10 lines: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "/path/to/file.txt", "head": 10}</arguments></tool_call>
-- List directory: <tool_call><tool_name>list_directory</tool_name><arguments>{"path": "."}</arguments></tool_call>
-
-DO NOT output the tool name and JSON separately. DO NOT use line breaks inside the tool_call tags.
-
-Available filesystem tools:
-`;
-            
-            for (const tool of window.mcpTools) {
-                const toolDescription = `- **${tool.name}**: ${tool.description || 'No description available'}`;
-                systemPrompt += `\n${toolDescription}`;
-                console.log(`🛠️ Added tool to system prompt: ${tool.name} from ${tool.server}`);
-            }
-            
-            systemPrompt += `
-
-IMPORTANT RULES:
-- Be conversational and helpful in all responses
-- When users ask about files or directories, use the tools to help them
-- Use the EXACT XML format shown above - no line breaks inside tool_call tags
-- After using a tool, explain what you found in a natural way
-- For general questions not involving files, respond normally without tools
-
-Examples:
-- User: "read file test.txt" → You: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "test.txt"}</arguments></tool_call>
-- User: "list files in this directory" → You: <tool_call><tool_name>list_directory</tool_name><arguments>{"path": "."}</arguments></tool_call>
-- User: "what's the weather?" → You: I don't have access to weather information, but I can help you with file operations.
-
-REMEMBER: Always use the complete XML format on a single line when calling tools!`;
-            
-            console.log('✅ System prompt built successfully with MCP tools');
-            return systemPrompt;
-        }
-        
-        async function processPotentialToolCalls(response) {
-            // Check if response contains tool calls
-            const toolCallRegex = /<tool_call>\\s*<tool_name>(.*?)<\\/tool_name>\\s*<arguments>(.*?)<\\/arguments>\\s*<\\/tool_call>/gs;
-            let match;
-            let processedResponse = response;
-            
-            while ((match = toolCallRegex.exec(response)) !== null) {
-                const toolName = match[1].trim();
-                const argumentsStr = match[2].trim();
-                
-                try {
-                    const arguments = JSON.parse(argumentsStr);
-                    console.log(`🛠️ Executing tool: ${toolName} with args:`, arguments);
-                    
-                    // Call the MCP tool
-                    const toolResult = await callMCPTool(toolName, arguments);
-                    
-                    // Replace the tool call with the result
-                    const toolCallText = match[0];
-                    const resultText = `\n\n**Tool Result (${toolName}):**\n${toolResult}\n`;
-                    processedResponse = processedResponse.replace(toolCallText, resultText);
-                    
-                } catch (error) {
-                    console.error(`❌ Error executing tool ${toolName}:`, error);
-                    const toolCallText = match[0];
-                    const errorText = `\n\n**Tool Error (${toolName}):** ${error.message}\n`;
-                    processedResponse = processedResponse.replace(toolCallText, errorText);
-                }
-            }
-            
-            return processedResponse;
-        }
-        
-        async function callMCPTool(toolName, arguments) {
-            try {
-                // Create unique request ID
-                const requestId = 'tool_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-                
-                // Send tool call through Swift MCP bridge
-                const toolCallMessage = {
-                    requestId: requestId,
-                    toolName: toolName,
-                    arguments: arguments
-                };
-                
-                // This will call the Swift handleCallMCPTool method
-                window.webkit.messageHandlers.callMCPTool.postMessage(toolCallMessage);
-                
-                // Return a promise that resolves when handleMCPToolResponse is called
-                return new Promise((resolve, reject) => {
-                    // Store callback with unique ID
-                    if (!window.mcpToolCallbacks) {
-                        window.mcpToolCallbacks = {};
-                    }
-                    window.mcpToolCallbacks[requestId] = { resolve, reject };
-                    
-                    // Timeout after 30 seconds for tool calls
-                    setTimeout(() => {
-                        if (window.mcpToolCallbacks[requestId]) {
-                            delete window.mcpToolCallbacks[requestId];
-                            reject(new Error('MCP tool call timeout'));
-                        }
-                    }, 30000);
-                });
-            } catch (error) {
-                console.error('Error calling MCP tool:', error);
-                throw error;
-            }
-        }
+        // MCP integration is now handled by the modular system
+        // sendViaDirectOllama is provided by MessageProcessor module
+        // buildSystemPromptWithMCPTools is provided by SystemPromptBuilder module
+        // processPotentialToolCalls is provided by ToolCallProcessor module
+        // callMCPTool is provided by MCPIntegrationUtilities module
         
         // Called by Swift when MCP tool response is received
         window.handleMCPToolResponse = function(requestId, result, error) {
@@ -1094,6 +924,14 @@ REMEMBER: Always use the complete XML format on a single line when calling tools
                 }, 100);
             }
         }
+        // Inject modular JavaScript from system-prompt.swift
+        \(systemPromptJS)
+        
+        \(toolProcessorJS)
+        
+        \(mcpIntegrationJS)
+        
+        \(messageProcessorJS)
     </script>
 </body>
 </html>

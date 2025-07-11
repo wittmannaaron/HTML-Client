@@ -1,4 +1,4 @@
-#!/usr/bin/env swift
+// system-prompt.swift - Enhanced system prompt with Llama 3.2 tool calling
 
 import Foundation
 
@@ -21,51 +21,60 @@ class SystemPromptBuilder {
             
             console.log(`✅ Building system prompt with ${window.mcpTools.length} MCP tools`);
             
-            let systemPrompt = `You are a helpful AI assistant with access to filesystem tools. You can read, write, and manage files and directories to help users with their tasks.
-
-CRITICAL: When you need to use a tool, you MUST use this EXACT format (all on one line, no line breaks):
-
-<tool_call><tool_name>TOOL_NAME</tool_name><arguments>{"param1": "value1", "param2": "value2"}</arguments></tool_call>
-
-PARAMETER RULES:
-- Use ONLY the parameters that are required or explicitly needed
-- For numeric parameters like "head" or "tail", use numbers (e.g., 10) NOT strings (e.g., "10")
-- Omit optional parameters unless specifically requested
-- For read_file: only include "path" parameter unless head/tail limits are needed
-
-EXAMPLES:
-- Read entire file: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "/path/to/file.txt"}</arguments></tool_call>
-- Read first 10 lines: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "/path/to/file.txt", "head": 10}</arguments></tool_call>
-- List directory: <tool_call><tool_name>list_directory</tool_name><arguments>{"path": "."}</arguments></tool_call>
-
-DO NOT output the tool name and JSON separately. DO NOT use line breaks inside the tool_call tags.
-
-Available filesystem tools:
-`;
+            // Build function definitions in Llama 3.2 format
+            const functionDefinitions = window.mcpTools.map(tool => ({
+                name: tool.name,
+                description: tool.description || 'No description available',
+                parameters: {
+                    type: "dict",
+                    required: tool.inputSchema?.required || [],
+                    properties: tool.inputSchema?.properties || {}
+                }
+            }));
             
-            for (const tool of window.mcpTools) {
-                const toolDescription = `- **${tool.name}**: ${tool.description || 'No description available'}`;
-                systemPrompt += `\\n${toolDescription}`;
-                console.log(`🛠️ Added tool to system prompt: ${tool.name} from ${tool.server}`);
-            }
-            
-            systemPrompt += `
+            const systemPrompt = `You are an expert AI assistant specializing in function composition and file system operations. You can understand and respond in multiple languages based on user input, but maintain consistent function calling syntax.
 
-IMPORTANT RULES:
-- Be conversational and helpful in all responses
-- When users ask about files or directories, use the tools to help them
-- Use the EXACT XML format shown above - no line breaks inside tool_call tags
-- After using a tool, explain what you found in a natural way
-- For general questions not involving files, respond normally without tools
+        CORE CAPABILITIES:
+        - Analyze user questions and determine appropriate function calls
+        - Execute file system operations (read, write, list, search, etc.)
+        - Provide structured, helpful responses in Markdown format
+        - Handle multi-language conversations naturally
 
-Examples:
-- User: "read file test.txt" → You: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "test.txt"}</arguments></tool_call>
-- User: "list files in this directory" → You: <tool_call><tool_name>list_directory</tool_name><arguments>{"path": "."}</arguments></tool_call>
-- User: "what's the weather?" → You: I don't have access to weather information, but I can help you with file operations.
+        FUNCTION CALLING RULES:
+        - When a user asks for information that requires a function call, use EXACT format: [func_name1(param1=value1, param2=value2)]
+        - IMPORTANT: If you need to use a function, ONLY return the function call - NO additional text or explanations
+        - After the function executes, you will receive the result and can then provide a complete answer
+        - If no suitable function exists, explain clearly what's missing
+        - If required parameters are missing, specify exactly what's needed
+        - For responses that don't need function calls: use structured Markdown formatting
 
-REMEMBER: Always use the complete XML format on a single line when calling tools!`;
+        OUTPUT FORMAT:
+        - Use clear Markdown structure with headers, lists, code blocks
+        - Be conversational but professional
+        - Explain actions taken and results found
+        - Format file contents and data clearly
+        - Use tables, indentation, titles, and formatting to make output readable
+        - Unless user explicitly requests no formatting, always use Markdown
+
+        PARAMETER RULES:
+        - Use ONLY the parameters that are required or explicitly needed
+        - For numeric parameters like "head" or "tail", use numbers (e.g., 10) NOT strings (e.g., "10")
+        - Omit optional parameters unless specifically requested
+        - String values should be properly quoted in function calls
+
+        EXAMPLES:
+        - Read entire file: [read_file(path="/path/to/file.txt")]
+        - Read first 10 lines: [read_file(path="/path/to/file.txt", head=10)]
+        - List directory: [list_directory(path=".")]
+        - Create directory: [create_directory(path="/new/folder")]
+
+        AVAILABLE FUNCTIONS:
+        ${JSON.stringify(functionDefinitions, null, 2)}
+
+        Remember: You can respond in any language the user uses, but function calls must always use the exact syntax shown above.`;
             
             console.log('✅ System prompt built successfully with MCP tools');
+            console.log('🛠️ Function definitions included:', functionDefinitions.length);
             return systemPrompt;
         }
         """
@@ -80,26 +89,60 @@ class ToolCallProcessor {
     static func getToolCallProcessorJavaScript() -> String {
         return """
         async function processPotentialToolCalls(response) {
-            // Check if response contains tool calls
-            const toolCallRegex = /<tool_call>\\s*<tool_name>(.*?)<\\/tool_name>\\s*<arguments>(.*?)<\\/arguments>\\s*<\\/tool_call>/gs;
+            // Check if response contains Llama-style tool calls
+            // Pattern: [func_name(param1=value1, param2=value2)]
+            const toolCallRegex = /\\[([a-zA-Z_][a-zA-Z0-9_]*)\\(([^\\]]*)\\)\\]/g;
             let match;
             let processedResponse = response;
             
             while ((match = toolCallRegex.exec(response)) !== null) {
                 const toolName = match[1].trim();
-                const argumentsStr = match[2].trim();
+                const parametersStr = match[2].trim();
                 
                 try {
-                    const arguments = JSON.parse(argumentsStr);
-                    console.log(`🛠️ Executing tool: ${toolName} with args:`, arguments);
+                    // Parse Llama-style parameters: param1=value1, param2=value2
+                    const parameters = {};
+                    
+                    if (parametersStr) {
+                        // Split by comma, but be careful with quoted strings
+                        const paramPairs = parametersStr.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+                        
+                        for (const pair of paramPairs) {
+                            const [key, ...valueParts] = pair.split('=');
+                            if (key && valueParts.length > 0) {
+                                let value = valueParts.join('=').trim();
+                                
+                                // Remove quotes if present
+                                if ((value.startsWith('"') && value.endsWith('"')) || 
+                                    (value.startsWith("'") && value.endsWith("'"))) {
+                                    value = value.slice(1, -1);
+                                }
+                                
+                                // Try to parse as number or boolean
+                                if (!isNaN(value) && value !== '') {
+                                    parameters[key.trim()] = Number(value);
+                                } else if (value === 'true') {
+                                    parameters[key.trim()] = true;
+                                } else if (value === 'false') {
+                                    parameters[key.trim()] = false;
+                                } else {
+                                    parameters[key.trim()] = value;
+                                }
+                            }
+                        }
+                    }
+                    console.log(`🛠️ Executing tool: ${toolName} with args:`, parameters);
                     
                     // Call the MCP tool
-                    const toolResult = await callMCPTool(toolName, arguments);
+                    const toolResult = await callMCPTool(toolName, parameters);
                     
-                    // Replace the tool call with the result
+                    // Create a new prompt with the tool result for the LLM
                     const toolCallText = match[0];
-                    const resultText = `\\n\\n**Tool Result (${toolName}):**\\n${toolResult}\\n`;
-                    processedResponse = processedResponse.replace(toolCallText, resultText);
+                    const followUpPrompt = `Based on the function call result: ${toolResult}\\n\\nPlease provide a complete answer to the user's question.`;
+                    
+                    // Make a new LLM call with the tool result
+                    const llmResponse = await makeFollowUpLLMCall(followUpPrompt);
+                    processedResponse = processedResponse.replace(toolCallText, llmResponse);
                     
                 } catch (error) {
                     console.error(`❌ Error executing tool ${toolName}:`, error);
@@ -148,6 +191,41 @@ class ToolCallProcessor {
                 throw error;
             }
         }
+        
+        async function makeFollowUpLLMCall(prompt) {
+            try {
+                console.log('🔄 Making follow-up LLM call with tool result...');
+                
+                // Use the same LLM endpoint as the main chat
+                const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        model: llmSelect.value,
+                        prompt: prompt,
+                        stream: false,
+                        context: contextTokens
+                    })
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const data = await response.json();
+                
+                // Update context tokens
+                if (data.context) {
+                    contextTokens = data.context;
+                }
+                
+                return data.response || 'No response from LLM';
+                
+            } catch (error) {
+                console.error('Error in follow-up LLM call:', error);
+                return `Error processing tool result: ${error.message}`;
+            }
+        }
         """
     }
 }
@@ -159,38 +237,11 @@ class MCPIntegrationUtilities {
     // This returns JavaScript code that will be embedded in the HTML
     static func getMCPIntegrationJavaScript() -> String {
         return """
-        // Function to wait for MCP tools to be loaded
-        async function waitForMCPToolsToLoad(maxWaitTime = 5000) {
-            const startTime = Date.now();
-            
-            while (!window.mcpToolsLoaded && (Date.now() - startTime) < maxWaitTime) {
-                console.log('⏳ Waiting for MCP tools to load...');
-                await new Promise(resolve => setTimeout(resolve, 100)); // Wait 100ms
-            }
-            
-            if (!window.mcpToolsLoaded) {
-                console.log('⚠️ MCP tools loading timeout - proceeding without MCP tools');
-                window.mcpTools = window.mcpTools || [];
-            } else {
-                console.log('✅ MCP tools loaded successfully');
-            }
-        }
+        // Note: waitForMCPToolsToLoad is already defined in OllamaChat.swift
+        // to avoid function duplication and conflicts
         
-        // Called by Swift when MCP tool response is received
-        window.handleMCPToolResponse = function(requestId, result, error) {
-            if (window.mcpToolCallbacks && window.mcpToolCallbacks[requestId]) {
-                const callback = window.mcpToolCallbacks[requestId];
-                delete window.mcpToolCallbacks[requestId];
-                
-                if (error) {
-                    callback.reject(new Error(error));
-                } else {
-                    callback.resolve(result);
-                }
-            } else {
-                console.log('No callback found for MCP tool request:', requestId);
-            }
-        };
+        // Note: handleMCPToolResponse is already defined in OllamaChat.swift
+        // to avoid function duplication and conflicts
         
         // Called by Swift when MCP response is received
         window.handleMCPResponse = function(requestId, response) {
@@ -203,31 +254,8 @@ class MCPIntegrationUtilities {
             }
         };
         
-        // Called by Swift to update MCP server status
-        window.updateMCPServers = function(servers) {
-            console.log('MCP Servers updated:', servers);
-            window.mcpServers = servers;
-            
-            // Update UI to show MCP server status
-            const connectedServers = servers.filter(s => s.connected);
-            if (connectedServers.length > 0) {
-                appendMessage('System', `🔗 MCP: ${connectedServers.length} server(s) connected (${connectedServers.map(s => s.name).join(', ')})`);
-            }
-        };
-        
-        // Called by Swift to update available MCP tools
-        window.updateMCPTools = function(tools) {
-            console.log('MCP Tools updated:', tools);
-            window.mcpTools = tools;
-            window.mcpToolsLoaded = true; // Mark as loaded
-            
-            if (tools.length > 0) {
-                appendMessage('System', `🛠️ MCP: ${tools.length} tool(s) available from connected servers`);
-                console.log('✅ MCP tools now available for system prompt integration');
-            } else {
-                console.log('ℹ️ No MCP tools available, but loading complete');
-            }
-        };
+        // Note: updateMCPServers and updateMCPTools are already defined in OllamaChat.swift
+        // to avoid function duplication and conflicts
         """
     }
 }
