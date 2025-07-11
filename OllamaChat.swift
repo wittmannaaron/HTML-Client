@@ -1124,7 +1124,7 @@ REMEMBER: Always use the complete XML format on a single line when calling tools
             settingsWindowController?.loadWindow() // Explicitly load the window
         }
         
-        settingsWindowController?.showWindow(nil)
+        settingsWindowController?.showWindow(nil as Any?)
         settingsWindowController?.window?.center()
     }
     
