@@ -33,6 +33,57 @@ open build/OllamaChat.app
 
 ## ⚙️ Technische Besonderheiten
 
+### Environment Variables & PATH-Konfiguration
+
+**Problem:** MCP-Server wurden nicht erkannt, wenn die App per Finder-Doppelklick gestartet wurde (nur Terminal-Launch funktionierte).
+
+**Lösung:** Automatische PATH-Erweiterung in `MCP-connector.swift`:
+```swift
+// Set environment variables to ensure proper PATH for Finder launch
+var environment = ProcessInfo.processInfo.environment
+if let existingPath = environment["PATH"] {
+    // Add common Node.js paths that might be missing when launched from Finder
+    let nodePaths = [
+        "/usr/local/bin",
+        "/opt/homebrew/bin", 
+        "/opt/homebrew/lib/node_modules/.bin",
+        "/usr/local/lib/node_modules/.bin",
+        NSHomeDirectory() + "/.npm-global/bin"
+    ]
+    
+    let missingPaths = nodePaths.filter { !existingPath.components(separatedBy: ":").contains($0) }
+    if !missingPaths.isEmpty {
+        environment["PATH"] = (missingPaths + pathComponents).joined(separator: ":")
+    }
+}
+process?.environment = environment
+```
+
+**Erkenntnis:** 
+- **Terminal-Launch:** Vollständiger PATH mit allen Node.js/npm-Pfaden
+- **Finder-Launch:** Eingeschränkter PATH ohne Node.js-Pfade
+- **Fix:** Automatische Erkennung und Ergänzung fehlender Pfade
+
+### MCP (Model Context Protocol) Integration
+
+Die App unterstützt MCP-Server für erweiterte Funktionalitäten:
+
+1. **Modular aufgebaut:**
+   - `Models.swift` - MCP-Datenstrukturen
+   - `MCP-connector.swift` - Client-Implementierung mit PATH-Fix
+   - `ViewControllers.swift` - UI für MCP-Konfiguration
+   - `Utilities.swift` - Hilfsfunktionen
+
+2. **Konfiguration:**
+   - Verwendet `claude_desktop_config.json` Format
+   - Automatische Pfad-Erkennung: `~/.config/claude/`, Projektverzeichnis
+   - UI für Server-Management in Settings
+
+3. **Tool-Integration:**
+   - WebKit-JavaScript Bridge für MCP-Tool-Aufrufe
+   - Automatische Tool-Discovery von verbundenen Servern
+   - System-Prompt-Integration für LLM-Tool-Nutzung
+
 ### CORS-Konfiguration
 Die App nutzt eine **mehrschichtige CORS-Lösung** für die Kommunikation mit dem lokalen Ollama-Service:
 
@@ -98,7 +149,11 @@ Die App nutzt eine **mehrschichtige CORS-Lösung** für die Kommunikation mit de
 ```
 OllamaChat/
 ├── OllamaChat.swift      # Haupt-App mit WebKit-Integration
-├── build_app.sh          # Build-Script
+├── Models.swift          # MCP-Datenstrukturen
+├── MCP-connector.swift   # MCP-Client mit PATH-Fix
+├── ViewControllers.swift # UI-Controller (Settings, etc.)
+├── Utilities.swift       # Hilfsfunktionen
+├── build_app.sh          # Build-Script (kompiliert alle Module)
 ├── build/                # Generierte App
 │   └── OllamaChat.app
 └── README.md
