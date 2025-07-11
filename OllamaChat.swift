@@ -103,6 +103,7 @@ import WebKit
         userContentController.add(self, name: "getMCPServers")
         userContentController.add(self, name: "sendMCPMessage")
         userContentController.add(self, name: "getMCPTools")
+        userContentController.add(self, name: "callMCPTool")
         
         webConfiguration.userContentController = userContentController
         
@@ -126,11 +127,13 @@ import WebKit
     }
     
     func setupMCPServices() {
+        print("🚀 setupMCPServices() called")
         mcpServiceManager = MCPServiceManager()
         mcpServiceManager?.delegate = self
         
         // Initialize MCP clients asynchronously
         Task {
+            print("🚀 Starting MCP client initialization...")
             await mcpServiceManager?.initializeMCPClients()
         }
     }
@@ -663,12 +666,31 @@ import WebKit
                 const models = data.models || [];
 
                 llmSelect.innerHTML = '<option value="">Wähle ein LLM...</option>';
+                let defaultModel = null;
+                
                 models.forEach(model => {
                     const option = document.createElement('option');
                     option.value = model.name;
                     option.textContent = `${model.name} (${(model.size / 1024 / 1024 / 1024).toFixed(1)} GB)`;
                     llmSelect.appendChild(option);
+                    
+                    // Auto-select llama3.2 or similar model as default
+                    if (model.name.includes('llama3.2') ||
+                        model.name.includes('llama4') ||
+                        model.name.includes('llama') && !defaultModel) {
+                        defaultModel = model.name;
+                    }
                 });
+                
+                // Auto-select the default model if found
+                if (defaultModel) {
+                    llmSelect.value = defaultModel;
+                    console.log(`🤖 Auto-selected default LLM: ${defaultModel}`);
+                } else if (models.length > 0) {
+                    // Fallback to first available model
+                    llmSelect.value = models[0].name;
+                    console.log(`🤖 Auto-selected first available LLM: ${models[0].name}`);
+                }
                 
                 updateStatusIndicator(true);
             } catch (error) {
@@ -712,11 +734,18 @@ import WebKit
 
         async function sendMessage() {
             const message = userInput.value.trim();
-            if (!message || !llmSelect.value) {
-                if (!message) {
-                    appendMessage('System', '⚠️ Bitte geben Sie eine Nachricht ein.');
-                } else {
-                    appendMessage('System', '⚠️ Bitte wählen Sie ein LLM aus.');
+            if (!message) {
+                appendMessage('System', '⚠️ Bitte geben Sie eine Nachricht ein.');
+                return;
+            }
+            
+            // Check if LLM is selected, if not, show available models
+            if (!llmSelect.value) {
+                appendMessage('System', '⚠️ Bitte wählen Sie zuerst ein LLM aus der Liste aus.');
+                // Try to load models if not already loaded
+                if (llmSelect.options.length <= 1) {
+                    appendMessage('System', '🔄 Lade verfügbare LLM-Modelle...');
+                    await loadLLMs();
                 }
                 return;
             }
@@ -727,79 +756,45 @@ import WebKit
             sendBtn.textContent = '⏳ Sende...';
             
             try {
-                // Try MCP first, fall back to direct Ollama
-                const mcpResponse = await sendViaMCP(message, llmSelect.value);
-                if (mcpResponse) {
-                    appendMessage('Bot', mcpResponse);
-                    updateStatusIndicator(true);
-                } else {
-                    // Fallback to direct Ollama connection
-                    await sendViaDirectOllama(message, llmSelect.value);
-                }
+                // Always try direct Ollama with MCP tools integrated
+                await sendViaDirectOllama(message, llmSelect.value);
             } catch (error) {
-                // Check if this is a timeout error that should trigger fallback
-                if (error.message && error.message.includes('MCP request timeout')) {
-                    console.log('MCP timeout detected, falling back to direct Ollama');
-                    try {
-                        await sendViaDirectOllama(message, llmSelect.value);
-                    } catch (ollamaError) {
-                        appendMessage('System', `❌ Fehler: ${ollamaError.message}`);
-                        updateStatusIndicator(false);
-                    }
-                } else {
-                    appendMessage('System', `❌ Fehler: ${error.message}`);
-                    updateStatusIndicator(false);
-                }
+                appendMessage('System', `❌ Fehler: ${error.message}`);
+                updateStatusIndicator(false);
             } finally {
                 sendBtn.disabled = false;
                 sendBtn.textContent = '📤 Senden';
             }
         }
         
+        // MCP integration is now handled directly in sendViaDirectOllama
+        // This function is kept for compatibility but no longer used
         async function sendViaMCP(message, model) {
-            try {
-                // Create unique request ID to avoid conflicts
-                const requestId = 'mcp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-                
-                // Send message through Swift MCP bridge
-                const mcpMessage = {
-                    requestId: requestId,
-                    prompt: message,
-                    model: model
-                };
-                
-                // This will call the Swift handleSendMCPMessage method
-                window.webkit.messageHandlers.sendMCPMessage.postMessage(mcpMessage);
-                
-                // Return a promise that resolves when handleMCPResponse is called
-                return new Promise((resolve, reject) => {
-                    // Store callback with unique ID
-                    if (!window.mcpResponseCallbacks) {
-                        window.mcpResponseCallbacks = {};
-                    }
-                    window.mcpResponseCallbacks[requestId] = { resolve, reject };
-                    
-                    // Timeout after 10 seconds (shorter timeout to fail faster)
-                    setTimeout(() => {
-                        if (window.mcpResponseCallbacks[requestId]) {
-                            delete window.mcpResponseCallbacks[requestId];
-                            reject(new Error('MCP request timeout - falling back to direct Ollama'));
-                        }
-                    }, 10000);
-                });
-            } catch (error) {
-                console.log('MCP not available, using fallback:', error);
-                return null;
-            }
+            console.log('sendViaMCP called but deprecated - using direct Ollama with MCP tools');
+            return null;
         }
         
         async function sendViaDirectOllama(message, model) {
+            // Wait for MCP tools to be loaded before building system prompt
+            await waitForMCPToolsToLoad();
+            
+            // Build system prompt with available MCP tools
+            let systemPrompt = buildSystemPromptWithMCPTools();
+            let fullPrompt = systemPrompt ? `${systemPrompt}\n\nUser: ${message}` : message;
+            
+            // Debug: Log the system prompt to verify MCP tools are included
+            if (systemPrompt) {
+                console.log('🛠️ System prompt with MCP tools:', systemPrompt.substring(0, 200) + '...');
+            } else {
+                console.log('⚠️ No MCP tools available for system prompt');
+            }
+            
             const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     model: model,
-                    prompt: message,
+                    prompt: fullPrompt,
                     stream: false,
                     context: contextTokens
                 })
@@ -810,7 +805,12 @@ import WebKit
             }
             
             const data = await response.json();
-            appendMessage('Bot', data.response || 'Keine Antwort erhalten.');
+            let botResponse = data.response || 'Keine Antwort erhalten.';
+            
+            // Check if the response contains tool calls
+            botResponse = await processPotentialToolCalls(botResponse);
+            
+            appendMessage('Bot', botResponse);
             
             if (data.context) {
                 contextTokens = data.context;
@@ -818,6 +818,152 @@ import WebKit
             
             updateStatusIndicator(true);
         }
+        
+        function buildSystemPromptWithMCPTools() {
+            console.log('🔧 Building system prompt with MCP tools...');
+            console.log('🔧 window.mcpTools:', window.mcpTools);
+            console.log('🔧 window.mcpToolsLoaded:', window.mcpToolsLoaded);
+            
+            if (!window.mcpTools || window.mcpTools.length === 0) {
+                console.log('⚠️ No MCP tools available for system prompt');
+                return null;
+            }
+            
+            console.log(`✅ Building system prompt with ${window.mcpTools.length} MCP tools`);
+            
+            let systemPrompt = `You are a helpful AI assistant with access to filesystem tools. You can read, write, and manage files and directories to help users with their tasks.
+
+CRITICAL: When you need to use a tool, you MUST use this EXACT format (all on one line, no line breaks):
+
+<tool_call><tool_name>TOOL_NAME</tool_name><arguments>{"param1": "value1", "param2": "value2"}</arguments></tool_call>
+
+PARAMETER RULES:
+- Use ONLY the parameters that are required or explicitly needed
+- For numeric parameters like "head" or "tail", use numbers (e.g., 10) NOT strings (e.g., "10")
+- Omit optional parameters unless specifically requested
+- For read_file: only include "path" parameter unless head/tail limits are needed
+
+EXAMPLES:
+- Read entire file: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "/path/to/file.txt"}</arguments></tool_call>
+- Read first 10 lines: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "/path/to/file.txt", "head": 10}</arguments></tool_call>
+- List directory: <tool_call><tool_name>list_directory</tool_name><arguments>{"path": "."}</arguments></tool_call>
+
+DO NOT output the tool name and JSON separately. DO NOT use line breaks inside the tool_call tags.
+
+Available filesystem tools:
+`;
+            
+            for (const tool of window.mcpTools) {
+                const toolDescription = `- **${tool.name}**: ${tool.description || 'No description available'}`;
+                systemPrompt += `\n${toolDescription}`;
+                console.log(`🛠️ Added tool to system prompt: ${tool.name} from ${tool.server}`);
+            }
+            
+            systemPrompt += `
+
+IMPORTANT RULES:
+- Be conversational and helpful in all responses
+- When users ask about files or directories, use the tools to help them
+- Use the EXACT XML format shown above - no line breaks inside tool_call tags
+- After using a tool, explain what you found in a natural way
+- For general questions not involving files, respond normally without tools
+
+Examples:
+- User: "read file test.txt" → You: <tool_call><tool_name>read_file</tool_name><arguments>{"path": "test.txt"}</arguments></tool_call>
+- User: "list files in this directory" → You: <tool_call><tool_name>list_directory</tool_name><arguments>{"path": "."}</arguments></tool_call>
+- User: "what's the weather?" → You: I don't have access to weather information, but I can help you with file operations.
+
+REMEMBER: Always use the complete XML format on a single line when calling tools!`;
+            
+            console.log('✅ System prompt built successfully with MCP tools');
+            return systemPrompt;
+        }
+        
+        async function processPotentialToolCalls(response) {
+            // Check if response contains tool calls
+            const toolCallRegex = /<tool_call>\\s*<tool_name>(.*?)<\\/tool_name>\\s*<arguments>(.*?)<\\/arguments>\\s*<\\/tool_call>/gs;
+            let match;
+            let processedResponse = response;
+            
+            while ((match = toolCallRegex.exec(response)) !== null) {
+                const toolName = match[1].trim();
+                const argumentsStr = match[2].trim();
+                
+                try {
+                    const arguments = JSON.parse(argumentsStr);
+                    console.log(`🛠️ Executing tool: ${toolName} with args:`, arguments);
+                    
+                    // Call the MCP tool
+                    const toolResult = await callMCPTool(toolName, arguments);
+                    
+                    // Replace the tool call with the result
+                    const toolCallText = match[0];
+                    const resultText = `\n\n**Tool Result (${toolName}):**\n${toolResult}\n`;
+                    processedResponse = processedResponse.replace(toolCallText, resultText);
+                    
+                } catch (error) {
+                    console.error(`❌ Error executing tool ${toolName}:`, error);
+                    const toolCallText = match[0];
+                    const errorText = `\n\n**Tool Error (${toolName}):** ${error.message}\n`;
+                    processedResponse = processedResponse.replace(toolCallText, errorText);
+                }
+            }
+            
+            return processedResponse;
+        }
+        
+        async function callMCPTool(toolName, arguments) {
+            try {
+                // Create unique request ID
+                const requestId = 'tool_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+                
+                // Send tool call through Swift MCP bridge
+                const toolCallMessage = {
+                    requestId: requestId,
+                    toolName: toolName,
+                    arguments: arguments
+                };
+                
+                // This will call the Swift handleCallMCPTool method
+                window.webkit.messageHandlers.callMCPTool.postMessage(toolCallMessage);
+                
+                // Return a promise that resolves when handleMCPToolResponse is called
+                return new Promise((resolve, reject) => {
+                    // Store callback with unique ID
+                    if (!window.mcpToolCallbacks) {
+                        window.mcpToolCallbacks = {};
+                    }
+                    window.mcpToolCallbacks[requestId] = { resolve, reject };
+                    
+                    // Timeout after 30 seconds for tool calls
+                    setTimeout(() => {
+                        if (window.mcpToolCallbacks[requestId]) {
+                            delete window.mcpToolCallbacks[requestId];
+                            reject(new Error('MCP tool call timeout'));
+                        }
+                    }, 30000);
+                });
+            } catch (error) {
+                console.error('Error calling MCP tool:', error);
+                throw error;
+            }
+        }
+        
+        // Called by Swift when MCP tool response is received
+        window.handleMCPToolResponse = function(requestId, result, error) {
+            if (window.mcpToolCallbacks && window.mcpToolCallbacks[requestId]) {
+                const callback = window.mcpToolCallbacks[requestId];
+                delete window.mcpToolCallbacks[requestId];
+                
+                if (error) {
+                    callback.reject(new Error(error));
+                } else {
+                    callback.resolve(result);
+                }
+            } else {
+                console.log('No callback found for MCP tool request:', requestId);
+            }
+        };
         
         // Called by Swift when MCP response is received
         window.handleMCPResponse = function(requestId, response) {
@@ -835,10 +981,10 @@ import WebKit
             console.log('MCP Servers updated:', servers);
             window.mcpServers = servers;
             
-            // Update UI to show MCP server status
+            // Update UI to show MCP server status (removed user-visible message)
             const connectedServers = servers.filter(s => s.connected);
             if (connectedServers.length > 0) {
-                appendMessage('System', `🔗 MCP: ${connectedServers.length} server(s) connected (${connectedServers.map(s => s.name).join(', ')})`);
+                console.log(`🔗 MCP: ${connectedServers.length} server(s) connected (${connectedServers.map(s => s.name).join(', ')})`);
             }
         };
         
@@ -846,9 +992,13 @@ import WebKit
         window.updateMCPTools = function(tools) {
             console.log('MCP Tools updated:', tools);
             window.mcpTools = tools;
+            window.mcpToolsLoaded = true; // Mark as loaded
             
             if (tools.length > 0) {
-                appendMessage('System', `🛠️ MCP: ${tools.length} tool(s) available from connected servers`);
+                console.log(`🛠️ MCP: ${tools.length} tool(s) available from connected servers`);
+                console.log('✅ MCP tools now available for system prompt integration');
+            } else {
+                console.log('ℹ️ No MCP tools available, but loading complete');
             }
         };
 
@@ -883,6 +1033,10 @@ import WebKit
         document.addEventListener('DOMContentLoaded', function() {
             console.log('🎯 DOM Content Loaded');
             
+            // Initialize MCP tools loading state
+            window.mcpToolsLoaded = false;
+            window.mcpTools = [];
+            
             // Kurze Verzögerung für WebKit
             setTimeout(() => {
                 loadLLMs();
@@ -899,8 +1053,29 @@ import WebKit
                 window.webkit.messageHandlers.getMCPTools.postMessage({});
                 
                 console.log('🔧 MCP initialization requested');
+                
+                // MCP initialization happens silently in background
             } catch (error) {
                 console.log('MCP not available:', error);
+                // Mark MCP as loaded even if not available
+                window.mcpToolsLoaded = true;
+            }
+        }
+        
+        // Function to wait for MCP tools to be loaded
+        async function waitForMCPToolsToLoad(maxWaitTime = 5000) {
+            const startTime = Date.now();
+            
+            while (!window.mcpToolsLoaded && (Date.now() - startTime) < maxWaitTime) {
+                console.log('⏳ Waiting for MCP tools to load...');
+                await new Promise(resolve => setTimeout(resolve, 100)); // Wait 100ms
+            }
+            
+            if (!window.mcpToolsLoaded) {
+                console.log('⚠️ MCP tools loading timeout - proceeding without MCP tools');
+                window.mcpTools = window.mcpTools || [];
+            } else {
+                console.log('✅ MCP tools loaded successfully');
             }
         }
         
@@ -1298,6 +1473,10 @@ import WebKit
                 }
             case "getMCPTools":
                 await handleGetMCPTools()
+            case "callMCPTool":
+                if let messageBody = message.body as? [String: Any] {
+                    await handleCallMCPTool(messageBody)
+                }
             default:
                 print("Unknown message: \(message.name)")
             }
@@ -1381,9 +1560,13 @@ import WebKit
     
     @MainActor
     private func handleGetMCPTools() async {
+        print("🔧 handleGetMCPTools() called")
         let tools = await mcpServiceManager?.getAvailableTools() ?? []
+        print("🔧 Retrieved \(tools.count) tools from MCP service manager")
+        
         let toolData = tools.map { tool in
-            [
+            print("🛠️ Processing tool: \(tool.name) from \(tool.server ?? "unknown")")
+            return [
                 "name": tool.name,
                 "description": tool.description ?? "",
                 "server": tool.server ?? ""
@@ -1393,11 +1576,100 @@ import WebKit
         let jsonData = try? JSONSerialization.data(withJSONObject: toolData)
         let jsonString = String(data: jsonData ?? Data(), encoding: .utf8) ?? "[]"
         
+        print("🔧 Sending \(tools.count) tools to JavaScript: \(jsonString.prefix(200))...")
+        
         webView.evaluateJavaScript("window.updateMCPTools(\(jsonString));") { _, error in
             if let error = error {
-                print("Error updating MCP tools: \(error)")
+                print("❌ Error updating MCP tools: \(error)")
+            } else {
+                print("✅ Successfully sent MCP tools to JavaScript")
             }
         }
+    }
+    
+    private func handleCallMCPTool(_ messageBody: [String: Any]) async {
+        guard let toolName = messageBody["toolName"] as? String,
+              let requestId = messageBody["requestId"] as? String,
+              let arguments = messageBody["arguments"] as? [String: Any] else {
+            print("❌ Invalid MCP tool call format")
+            return
+        }
+        
+        print("🛠️ Calling MCP tool: \(toolName) with arguments: \(arguments)")
+        
+        do {
+            // Call the tool through MCP service manager
+            let result = await mcpServiceManager?.callTool(name: toolName, arguments: arguments)
+            
+            if let toolResult = result {
+                print("✅ MCP tool call successful: \(String(describing: toolResult).prefix(200))...")
+                
+                // Format the result for display
+                let formattedResult = formatToolResult(toolResult)
+                
+                let escapedResult = formattedResult
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "'", with: "\\'")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                    .replacingOccurrences(of: "\n", with: "\\n")
+                    .replacingOccurrences(of: "\r", with: "\\r")
+                
+                let escapedRequestId = requestId
+                    .replacingOccurrences(of: "'", with: "\\'")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                
+                await MainActor.run {
+                    webView.evaluateJavaScript("window.handleMCPToolResponse('\(escapedRequestId)', '\(escapedResult)', null);") { _, error in
+                        if let error = error {
+                            print("Error handling MCP tool response: \(error)")
+                        }
+                    }
+                }
+            } else {
+                print("❌ MCP tool call returned nil")
+                await MainActor.run {
+                    webView.evaluateJavaScript("window.handleMCPToolResponse('\(requestId)', null, 'Tool call returned no result');") { _, _ in }
+                }
+            }
+        } catch {
+            print("❌ Error calling MCP tool: \(error)")
+            let errorMessage = error.localizedDescription
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            
+            await MainActor.run {
+                webView.evaluateJavaScript("window.handleMCPToolResponse('\(requestId)', null, '\(errorMessage)');") { _, _ in }
+            }
+        }
+    }
+    
+    private func formatToolResult(_ result: MCPResult) -> String {
+        // Format the MCP result for display
+        if let content = result.content, !content.isEmpty {
+            var formattedContent = ""
+            for item in content {
+                if let text = item.text {
+                    formattedContent += text + "\n"
+                } else if let data = item.data {
+                    formattedContent += "Data: \(data)\n"
+                }
+            }
+            return formattedContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        
+        // Fallback: try to serialize the entire result as JSON
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .prettyPrinted
+            let data = try encoder.encode(result)
+            if let jsonString = String(data: data, encoding: .utf8) {
+                return jsonString
+            }
+        } catch {
+            print("Error formatting tool result: \(error)")
+        }
+        
+        return "Tool executed successfully (no formatted output available)"
     }
     
     // MARK: - MCPServiceManagerDelegate
@@ -1406,6 +1678,8 @@ import WebKit
         print("✅ MCP Server connected: \(serverName)")
         Task {
             await handleGetMCPServers() // Update UI
+            print("🔧 Automatically calling handleGetMCPTools() after server connection")
+            await handleGetMCPTools() // Also update tools when server connects
         }
     }
     
@@ -1447,7 +1721,9 @@ class MCPServiceManager: ObservableObject {
     }
     
     func initializeMCPClients() async {
+        print("🚀 initializeMCPClients() called")
         do {
+            print("🔧 About to load MCP servers from config...")
             servers = try configManager.loadMCPServers()
             print("🔧 Loaded \(servers.count) MCP servers from config")
             
@@ -1565,6 +1841,31 @@ class MCPServiceManager: ObservableObject {
         }
         
         return allTools
+    }
+    
+    func callTool(name: String, arguments: [String: Any]) async -> MCPResult? {
+        print("🛠️ MCPServiceManager.callTool called: \(name) with args: \(arguments)")
+        
+        // Find which server has this tool
+        for (serverName, client) in mcpClients {
+            if connectionStatus[serverName] == true {
+                do {
+                    let tools = try await client.listTools()
+                    if tools.contains(where: { $0.name == name }) {
+                        print("✅ Found tool '\(name)' on server '\(serverName)', calling...")
+                        let result = try await client.callTool(name: name, arguments: arguments)
+                        print("✅ Tool call successful on server '\(serverName)'")
+                        return result
+                    }
+                } catch {
+                    print("❌ Error calling tool '\(name)' on server '\(serverName)': \(error)")
+                    // Continue to try other servers
+                }
+            }
+        }
+        
+        print("❌ Tool '\(name)' not found on any connected MCP server")
+        return nil
     }
     
     private func callOllamaGenerate(client: MCPClient, prompt: String, model: String) async throws -> String {
@@ -1811,26 +2112,34 @@ class MCPConfigManager {
     
     func getCurrentConfigPath() -> String {
         if let customPath = configPath {
+            print("🔧 Using custom config path: \(customPath)")
             return customPath
         }
         
         let homeDir = FileManager.default.homeDirectoryForCurrentUser
         let standardConfigPath = homeDir.appendingPathComponent(".config/claude/claude_desktop_config.json")
         
+        print("🔧 Checking standard config path: \(standardConfigPath.path)")
         // Check if file exists in standard location
         if FileManager.default.fileExists(atPath: standardConfigPath.path) {
+            print("✅ Found config at standard location")
             return standardConfigPath.path
         }
         
         // Use absolute path to project directory as fallback
         let projectConfigPath = "/Users/aaron/Projects/HTML-Client/claude_desktop_config.json"
+        print("🔧 Checking project config path: \(projectConfigPath)")
         if FileManager.default.fileExists(atPath: projectConfigPath) {
+            print("✅ Found config at project location")
             return projectConfigPath
         }
         
         // Final fallback to current directory
-        let currentDirConfig = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let currentDir = FileManager.default.currentDirectoryPath
+        let currentDirConfig = URL(fileURLWithPath: currentDir)
             .appendingPathComponent("claude_desktop_config.json")
+        print("🔧 Current directory: \(currentDir)")
+        print("🔧 Final fallback config path: \(currentDirConfig.path)")
         return currentDirConfig.path
     }
     
@@ -1842,26 +2151,37 @@ class MCPConfigManager {
         let configPath = getCurrentConfigPath()
         let configURL = URL(fileURLWithPath: configPath)
         
+        print("🔧 Loading MCP servers from: \(configPath)")
+        
         guard FileManager.default.fileExists(atPath: configPath) else {
+            print("❌ Config file not found at: \(configPath)")
             throw MCPError(code: -1, message: "Config file not found at: \(configPath)")
         }
         
+        print("✅ Config file exists, reading...")
         let configData = try Data(contentsOf: configURL)
         let jsonObject = try JSONSerialization.jsonObject(with: configData, options: [])
         
         guard let configDict = jsonObject as? [String: Any],
               let mcpServersDict = configDict["mcpServers"] as? [String: Any] else {
+            print("❌ Invalid config format - missing mcpServers")
             throw MCPError(code: -2, message: "Invalid config format - missing mcpServers")
         }
         
+        print("✅ Found mcpServers section with \(mcpServersDict.count) entries")
         var servers: [MCPServerConfig] = []
         
         for (serverName, serverData) in mcpServersDict {
-            guard let serverDict = serverData as? [String: Any] else { continue }
+            guard let serverDict = serverData as? [String: Any] else {
+                print("⚠️ Skipping invalid server data for: \(serverName)")
+                continue
+            }
             
             let command = serverDict["command"] as? String ?? ""
             let args = serverDict["args"] as? [String] ?? []
             let enabled = serverDict["enabled"] as? Bool ?? true
+            
+            print("🔧 Loading server: \(serverName), command: \(command), enabled: \(enabled)")
             
             let server = MCPServerConfig(
                 name: serverName,
@@ -1872,6 +2192,7 @@ class MCPConfigManager {
             servers.append(server)
         }
         
+        print("✅ Loaded \(servers.count) MCP server configurations")
         return servers
     }
 }
@@ -1882,38 +2203,48 @@ class MCPConfigManager {
 
 // Simplified MCP Message structure for easier JSON handling
 struct MCPMessage: Codable {
-    let jsonrpc: String
+    let jsonrpc: String = "2.0"
     let id: String?
     let method: String?
     let params: MCPParams?
     let result: MCPResult?
     let error: MCPError?
-    
+
+    enum CodingKeys: String, CodingKey {
+        case jsonrpc, id, method, params, result, error
+    }
+
     init(id: String? = nil, method: String, params: MCPParams? = nil) {
-        self.jsonrpc = "2.0"
         self.id = id
         self.method = method
         self.params = params
         self.result = nil
         self.error = nil
     }
-    
+
     init(id: String, result: MCPResult) {
-        self.jsonrpc = "2.0"
         self.id = id
         self.method = nil
         self.params = nil
         self.result = result
         self.error = nil
     }
-    
+
     init(id: String?, error: MCPError) {
-        self.jsonrpc = "2.0"
         self.id = id
         self.method = nil
         self.params = nil
         self.result = nil
         self.error = error
+    }
+    
+    // For notifications (no id)
+    init(method: String, params: MCPParams? = nil) {
+        self.id = nil
+        self.method = method
+        self.params = params
+        self.result = nil
+        self.error = nil
     }
 }
 
@@ -1981,14 +2312,39 @@ struct MCPParams: Codable {
 }
 
 struct MCPCapabilities: Codable {
-    let prompts: [String]?
-    let resources: [String]?
-    let tools: [String]?
+    let prompts: MCPCapabilityInfo?
+    let resources: MCPCapabilityInfo?
+    let tools: MCPCapabilityInfo?
     
-    init(prompts: [String]? = [], resources: [String]? = [], tools: [String]? = []) {
+    init(prompts: MCPCapabilityInfo? = nil, resources: MCPCapabilityInfo? = nil, tools: MCPCapabilityInfo? = nil) {
         self.prompts = prompts
         self.resources = resources
         self.tools = tools
+    }
+}
+
+// Flexible capability info that can handle both arrays and objects
+struct MCPCapabilityInfo: Codable {
+    // This can be empty for basic capabilities
+    init() {}
+    
+    init(from decoder: Decoder) throws {
+        // Accept both array and object formats
+        let container = try decoder.singleValueContainer()
+        if let _ = try? container.decode([String].self) {
+            // Array format - ignore for now
+        } else {
+            // Try to decode as a generic dictionary structure
+            // Since we can't decode [String: Any] directly, we'll just ignore the content
+            // and let the decoder handle whatever structure is there
+            _ = try? container.decode([String: String].self)
+        }
+        // We don't need to store the actual values, just parse successfully
+    }
+    
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode([String: String]()) // Empty object
     }
 }
 
@@ -2037,7 +2393,63 @@ struct MCPResource: Codable {
 struct MCPTool: Codable {
     let name: String
     let description: String?
-    let inputSchema: [String: String]?
+    let inputSchema: AnyCodable?
+    
+    enum CodingKeys: String, CodingKey {
+        case name, description, inputSchema
+    }
+}
+
+// Helper struct to handle any JSON structure
+struct AnyCodable: Codable {
+    let value: Any
+    
+    init(_ value: Any) {
+        self.value = value
+    }
+    
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        
+        if let intValue = try? container.decode(Int.self) {
+            value = intValue
+        } else if let doubleValue = try? container.decode(Double.self) {
+            value = doubleValue
+        } else if let stringValue = try? container.decode(String.self) {
+            value = stringValue
+        } else if let boolValue = try? container.decode(Bool.self) {
+            value = boolValue
+        } else if let arrayValue = try? container.decode([AnyCodable].self) {
+            value = arrayValue.map { $0.value }
+        } else if let dictValue = try? container.decode([String: AnyCodable].self) {
+            value = dictValue.mapValues { $0.value }
+        } else {
+            value = NSNull()
+        }
+    }
+    
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        
+        switch value {
+        case let intValue as Int:
+            try container.encode(intValue)
+        case let doubleValue as Double:
+            try container.encode(doubleValue)
+        case let stringValue as String:
+            try container.encode(stringValue)
+        case let boolValue as Bool:
+            try container.encode(boolValue)
+        case let arrayValue as [Any]:
+            let codableArray = arrayValue.map { AnyCodable($0) }
+            try container.encode(codableArray)
+        case let dictValue as [String: Any]:
+            let codableDict = dictValue.mapValues { AnyCodable($0) }
+            try container.encode(codableDict)
+        default:
+            try container.encodeNil()
+        }
+    }
 }
 
 struct MCPError: Codable, Error {
@@ -2086,12 +2498,34 @@ class MCPClient: ObservableObject {
     private var messageHandlers: [String: (MCPMessage) -> Void] = [:]
     private var pendingRequests: [String: (Result<MCPMessage, Error>) -> Void] = [:]
     private var processMonitorTask: Task<Void, Never>?
+    private let debugMode = true
+    private var logFileHandle: FileHandle?
+    private var messageBuffer = Data() // Buffer for incomplete messages
     
     @Published var connectionStatus: String = "Disconnected"
     @Published var lastError: String?
     
     init(serverConfig: MCPServerConfig) {
         self.serverConfig = serverConfig
+    }
+    private func debugLog(_ message: String) {
+        if debugMode {
+            let timestamp = DateFormatter().string(from: Date())
+            print("🔍 [\(timestamp)] MCP[\(serverConfig.name)]: \(message)")
+        }
+    }
+    
+    private func traceMessage(_ message: MCPMessage, direction: String) {
+        if debugMode {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .prettyPrinted
+            if let data = try? encoder.encode(message),
+               let json = String(data: data, encoding: .utf8) {
+                print("📡 \(direction) [\(serverConfig.name)]:")
+                print(json)
+                print("📏 Message length: \(data.count) bytes")
+            }
+        }
     }
     
     deinit {
@@ -2102,6 +2536,8 @@ class MCPClient: ObservableObject {
     
     func connect() async throws {
         guard !isConnected else { return }
+        
+        debugLog("🚀 Starting connection process...")
         
         await MainActor.run {
             connectionStatus = "Connecting..."
@@ -2115,16 +2551,25 @@ class MCPClient: ObservableObject {
         arguments.append(contentsOf: serverConfig.args)
         process?.arguments = arguments
         
+        debugLog("🔧 Process command: /usr/bin/env \(arguments.joined(separator: " "))")
+        
         // Setup pipes for communication
         inputPipe = Pipe()
         outputPipe = Pipe()
+        let errorPipe = Pipe()
         
         process?.standardInput = inputPipe
         process?.standardOutput = outputPipe
-        process?.standardError = Pipe() // Capture errors
+        process?.standardError = errorPipe
+        
+        // Start monitoring stderr for errors
+        startErrorReading(errorPipe)
         
         do {
+            debugLog("🏃 Launching MCP server process...")
             try process?.run()
+            
+            debugLog("✅ Process launched successfully, PID: \(process?.processIdentifier ?? -1)")
             isConnected = true
             
             await MainActor.run {
@@ -2132,17 +2577,26 @@ class MCPClient: ObservableObject {
             }
             
             // Start reading messages
+            debugLog("📖 Starting message reading...")
             startReading()
             
             // Start process monitoring
+            debugLog("👀 Starting process monitoring...")
             startProcessMonitoring()
             
+            // Give process a moment to start up
+            try await Task.sleep(nanoseconds: 500_000_000) // 0.5 seconds
+            
             // Send initialization with timeout
+            debugLog("🤝 Starting MCP handshake...")
             try await withTimeout(seconds: 10) {
                 try await self.initialize()
             }
             
+            debugLog("✅ MCP connection established successfully!")
+            
         } catch {
+            debugLog("❌ Connection failed: \(error)")
             cleanup()
             await MainActor.run {
                 connectionStatus = "Failed"
@@ -2214,6 +2668,9 @@ class MCPClient: ObservableObject {
     }
     
     private func initialize() async throws {
+        debugLog("🤝 Step 1: Sending initialize request...")
+        
+        // Step 1: Send initialize request
         var params = MCPParams()
         params.protocolVersion = "2024-11-05"
         params.capabilities = MCPCapabilities()
@@ -2225,11 +2682,86 @@ class MCPClient: ObservableObject {
             params: params
         )
         
-        _ = try await sendMessage(initMessage)
+        debugLog("📤 Sending initialize message with ID: \(initMessage.id ?? "nil")")
+        
+        // Send and wait for response
+        let initResponse = try await sendMessage(initMessage)
+        debugLog("✅ Received initialize response: \(initResponse.result != nil ? "SUCCESS" : "ERROR")")
+        
+        // Step 2: Send initialized notification (no response expected)
+        debugLog("🤝 Step 2: Sending initialized notification...")
+        let initializedNotification = MCPMessage(method: "initialized")
+        try await sendNotification(initializedNotification)
+        debugLog("✅ Initialized notification sent")
+        
+        // Step 3: Discover available tools and resources
+        debugLog("🤝 Step 3: Discovering capabilities...")
+        try await discoverCapabilities()
+        debugLog("✅ MCP handshake completed successfully!")
+    }
+
+    private func sendNotification(_ message: MCPMessage) async throws {
+        guard let inputPipe = inputPipe, isConnected else {
+            debugLog("❌ Cannot send notification - no input pipe or not connected")
+            throw MCPError.serverError
+        }
+        
+        debugLog("📤 Sending notification: \(message.method ?? "unknown")")
+        traceMessage(message, direction: "SEND")
+        
+        let encoder = JSONEncoder()
+        let messageData = try encoder.encode(message)
+        var dataWithNewline = messageData
+        dataWithNewline.append("\n".data(using: .utf8)!)
+        
+        debugLog("📏 Notification data size: \(dataWithNewline.count) bytes")
+        
+        inputPipe.fileHandleForWriting.write(dataWithNewline)
+        debugLog("✅ Notification sent successfully")
+        // Notifications don't expect responses
+    }
+
+    private func discoverCapabilities() async throws {
+        debugLog("🔍 Discovering tools...")
+        
+        // List available tools
+        let toolsRequest = MCPMessage(
+            id: UUID().uuidString,
+            method: "tools/list"
+        )
+        let toolsResponse = try await sendMessage(toolsRequest)
+        let toolCount = toolsResponse.result?.tools?.count ?? 0
+        debugLog("✅ Found \(toolCount) tools")
+        
+        debugLog("🔍 Discovering resources...")
+        
+        // List available resources (optional - not all servers support this)
+        do {
+            let resourcesRequest = MCPMessage(
+                id: UUID().uuidString,
+                method: "resources/list"
+            )
+            let resourcesResponse = try await sendMessage(resourcesRequest)
+            let resourceCount = resourcesResponse.result?.resources?.count ?? 0
+            debugLog("✅ Found \(resourceCount) resources")
+            debugLog("🎯 Capability discovery completed - Tools: \(toolCount), Resources: \(resourceCount)")
+        } catch let error as MCPError where error.code == -32601 {
+            // Method not found - server doesn't support resources, which is fine
+            debugLog("ℹ️ Server doesn't support resources (Method not found) - continuing with tools only")
+            debugLog("🎯 Capability discovery completed - Tools: \(toolCount), Resources: 0 (not supported)")
+        } catch {
+            // Other errors should still be thrown
+            debugLog("⚠️ Error discovering resources: \(error) - continuing with tools only")
+            debugLog("🎯 Capability discovery completed - Tools: \(toolCount), Resources: 0 (error)")
+        }
     }
     
     func sendMessage(_ message: MCPMessage) async throws -> MCPMessage {
+        debugLog("📤 Preparing to send message: \(message.method ?? "unknown") with ID: \(message.id ?? "nil")")
+        traceMessage(message, direction: "SEND")
+        
         guard let inputPipe = inputPipe, isConnected else {
+            debugLog("❌ Cannot send message - no input pipe or not connected")
             throw MCPError.serverError
         }
         
@@ -2242,66 +2774,183 @@ class MCPClient: ObservableObject {
                 var dataWithNewline = messageData
                 dataWithNewline.append("\n".data(using: .utf8)!)
                 
+                debugLog("📏 Message data size: \(dataWithNewline.count) bytes")
+                debugLog("📄 Raw JSON: \(String(data: messageData, encoding: .utf8) ?? "invalid")")
+                
                 if let messageId = message.id {
+                    debugLog("⏳ Registering response handler for ID: \(messageId)")
                     pendingRequests[messageId] = { result in
+                        switch result {
+                        case .success(let response):
+                            self.debugLog("✅ Received response for ID: \(messageId)")
+                            self.traceMessage(response, direction: "RECV")
+                        case .failure(let error):
+                            self.debugLog("❌ Error response for ID: \(messageId) - \(error)")
+                        }
                         continuation.resume(with: result)
                     }
                 }
                 
+                debugLog("📡 Writing message to input pipe...")
                 inputPipe.fileHandleForWriting.write(dataWithNewline)
+                debugLog("✅ Message written to pipe successfully")
                 
             } catch {
+                debugLog("❌ Error preparing message: \(error)")
                 continuation.resume(throwing: error)
             }
         }
     }
     
     private func startReading() {
-        guard let outputPipe = outputPipe else { return }
-        
-        outputPipe.fileHandleForReading.readabilityHandler = { fileHandle in
-            let data = fileHandle.availableData
-            guard !data.isEmpty else { return }
-            
-            if let jsonString = String(data: data, encoding: .utf8) {
-                // Split by newlines for multiple messages
-                let lines = jsonString.components(separatedBy: .newlines)
-                for line in lines {
-                    guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-                    Task { @MainActor in
-                        self.handleIncomingMessage(line)
-                    }
-                }
-            }
+        guard let outputPipe = outputPipe else {
+            debugLog("❌ No output pipe available for reading")
+            return
         }
-    }
-    
-    private func handleIncomingMessage(_ jsonString: String) {
-        do {
-            let data = jsonString.data(using: .utf8)!
-            let message = try JSONDecoder().decode(MCPMessage.self, from: data)
+        
+        debugLog("📖 Setting up message reading handler...")
+        let fileHandle = outputPipe.fileHandleForReading
+        
+        fileHandle.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
             
-            // Handle response to pending request
-            if let messageId = message.id,
-               let handler = pendingRequests.removeValue(forKey: messageId) {
-                if let error = message.error {
-                    handler(.failure(error))
-                } else {
-                    handler(.success(message))
-                }
+            guard !data.isEmpty else {
+                self?.debugLog("📭 Received empty data")
                 return
             }
             
-            // Handle server-initiated messages (notifications)
-            if let method = message.method {
-                messageHandlers[method]?(message)
+            self?.debugLog("📨 Received \(data.count) bytes of data")
+            self?.processIncomingData(data)
+        }
+        
+        debugLog("✅ Message reading handler configured")
+    }
+    
+    private func processIncomingData(_ newData: Data) {
+        // Append new data to buffer
+        messageBuffer.append(newData)
+        
+        debugLog("📦 Buffer now contains \(messageBuffer.count) bytes")
+        
+        // Convert buffer to string for processing
+        guard let bufferString = String(data: messageBuffer, encoding: .utf8) else {
+            debugLog("❌ Failed to convert buffer to UTF-8 string")
+            return
+        }
+        
+        debugLog("📄 Buffer content: \(bufferString.prefix(200))...")
+        
+        // Split by newlines to find complete messages
+        let lines = bufferString.components(separatedBy: .newlines)
+        
+        // Process all complete lines (all but the last, which might be incomplete)
+        let completeLines = lines.dropLast()
+        let incompleteLastLine = lines.last ?? ""
+        
+        debugLog("📋 Found \(completeLines.count) complete lines, incomplete: '\(incompleteLastLine.prefix(50))...'")
+        
+        for (index, line) in completeLines.enumerated() {
+            if !line.isEmpty {
+                debugLog("📝 Processing complete line \(index + 1): \(line.prefix(100))...")
+                processLine(line)
+            }
+        }
+        
+        // Keep only the incomplete last line in the buffer
+        if incompleteLastLine.isEmpty {
+            messageBuffer = Data()
+            debugLog("🧹 Buffer cleared - all messages processed")
+        } else {
+            messageBuffer = incompleteLastLine.data(using: .utf8) ?? Data()
+            debugLog("💾 Buffer updated with incomplete line: \(messageBuffer.count) bytes")
+        }
+    }
+    
+    private func startErrorReading(_ errorPipe: Pipe) {
+        let fileHandle = errorPipe.fileHandleForReading
+        
+        fileHandle.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            
+            let errorString = String(data: data, encoding: .utf8) ?? ""
+            self?.debugLog("🚨 STDERR: \(errorString)")
+        }
+    }
+
+    private func processLine(_ line: String) {
+        debugLog("📨 Processing received line: \(line.prefix(200))...")
+        guard let data = line.data(using: .utf8) else {
+            debugLog("❌ Failed to convert line to UTF-8 data")
+            return
+        }
+        
+        do {
+            let message = try JSONDecoder().decode(MCPMessage.self, from: data)
+            debugLog("✅ Successfully parsed MCP message")
+            
+            if let id = message.id {
+                debugLog("📬 Received response message with ID: \(id)")
+                handleResponse(message)
+            } else {
+                debugLog("📢 Received notification message: \(message.method ?? "unknown")")
+                handleNotification(message)
+            }
+        } catch {
+            debugLog("❌ Failed to parse MCP message: \(error)")
+            debugLog("📄 Raw line: \(line)")
+            debugLog("📊 Line length: \(line.count) characters")
+            
+            // Try to extract ID from raw JSON to resume any pending continuation
+            if let data = line.data(using: .utf8),
+               let jsonObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let id = jsonObject["id"] as? String {
+                debugLog("🔧 Attempting to resume continuation for ID: \(id) with parse error")
+                
+                if let completion = pendingRequests.removeValue(forKey: id) {
+                    let parseError = MCPError(code: -32700, message: "JSON parse error: \(error.localizedDescription)")
+                    completion(.failure(parseError))
+                    debugLog("✅ Resumed continuation with parse error")
+                }
             }
             
-        } catch {
-            print("Error decoding MCP message: \(error)")
-            Task { @MainActor in
-                lastError = "Message decode error: \(error.localizedDescription)"
+            // Try to identify what kind of data we received
+            if line.contains("{") && line.contains("}") {
+                debugLog("🔍 Line appears to be JSON, checking for common issues...")
+                if !line.contains("\"jsonrpc\"") {
+                    debugLog("⚠️ Missing jsonrpc field in response")
+                }
+                if !line.contains("\"2.0\"") {
+                    debugLog("⚠️ Missing or incorrect jsonrpc version")
+                }
+            } else {
+                debugLog("⚠️ Line doesn't appear to be JSON format")
             }
+        }
+    }
+
+    private func handleResponse(_ message: MCPMessage) {
+        guard let id = message.id else { return }
+        
+        debugLog("📬 Handling response for ID: \(id)")
+        
+        if let completion = pendingRequests.removeValue(forKey: id) {
+            if let error = message.error {
+                debugLog("❌ Response contains error: \(error)")
+                completion(.failure(error))
+            } else {
+                debugLog("✅ Response successful, resuming continuation")
+                completion(.success(message))
+            }
+        } else {
+            debugLog("⚠️ No pending request found for ID: \(id)")
+        }
+    }
+
+    private func handleNotification(_ message: MCPMessage) {
+        // Handle server notifications (progress updates, etc.)
+        if let method = message.method {
+            print("📢 Received notification: \(method)")
         }
     }
     

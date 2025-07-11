@@ -56,9 +56,31 @@ PLIST_EOF
 
 # Swift-Code kompilieren
 echo "🔨 Compiling Swift code..."
-if swiftc -framework Cocoa -framework WebKit -o "$MACOS_DIR/OllamaChat" OllamaChat.swift; then
+
+# Check which version to build
+if [ "$1" = "refactored" ]; then
+    echo "📦 Building refactored modular version..."
+    # Note: The refactored modules contain JavaScript code generators, not executable Swift
+    # They need to be integrated into a main Swift file first
+    echo "⚠️  Refactored modules need integration - building original version instead"
+    SWIFT_FILES="OllamaChat.swift"
+elif [ "$1" = "final" ]; then
+    echo "📦 Building final integrated version..."
+    SWIFT_FILES="OllamaChat-final.swift"
+else
+    echo "📦 Building original version (with MCP parameter fixes)..."
+    SWIFT_FILES="OllamaChat.swift"
+fi
+
+echo "🔧 Compiling: $SWIFT_FILES"
+if swiftc -framework Cocoa -framework WebKit -o "$MACOS_DIR/OllamaChat" $SWIFT_FILES; then
     echo "✅ Build successful!"
     echo "🚀 You can now run: open $APP_DIR"
+    echo ""
+    echo "📋 Available versions:"
+    echo "   • Original: OllamaChat.swift (working with MCP parameter fixes)"
+    echo "   • Final: OllamaChat-final.swift (if available)"
+    echo "   • Refactored modules: Need integration into main file"
 else
     echo "❌ Build failed!"
     exit 1
