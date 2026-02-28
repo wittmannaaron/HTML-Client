@@ -53,3 +53,8 @@ node_modules/
 # Task files
 # tasks.json
 # tasks/ 
+
+# Sensible Dateien
+.mcp.json
+.env
+claude_desktop_config.json
